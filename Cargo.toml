@@ -3,7 +3,7 @@ name = "pctl"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Linux 上的 Mihomo 代理管理工具"
+description = "Linux 和 macOS 上的 Mihomo 代理管理工具"
 repository = "https://github.com/nowhere-man/pctl"
 
 [dependencies]

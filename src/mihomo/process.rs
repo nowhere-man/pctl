@@ -144,6 +144,14 @@ mod platform {
         let t = target()?;
         if checked(Command::new("launchctl").args(["print", &t])).is_ok() {
             checked(Command::new("launchctl").args(["bootout", &t]))?;
+            // bootout can return while launchd is still retiring the previous job.
+            for _ in 0..50 {
+                if checked(Command::new("launchctl").args(["print", &t])).is_err() {
+                    return Ok(());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            anyhow::bail!("等待旧 Mihomo 实例退出超时");
         }
         Ok(())
     }

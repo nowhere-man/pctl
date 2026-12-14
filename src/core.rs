@@ -14,10 +14,20 @@ pub fn version(path: &Path) -> Result<String> {
         .context("无法读取 Mihomo 版本，请运行 pctl core install")?;
     ensure!(output.status.success(), "无法执行 Mihomo");
     let text = String::from_utf8(output.stdout)?;
-    text.split_whitespace()
+    parse_version(&text, PLATFORM)
+}
+
+fn parse_version(text: &str, platform: &str) -> Result<String> {
+    let mut fields = text.split_whitespace();
+    let tag = fields
         .find(|v| v.starts_with('v'))
-        .map(String::from)
-        .context("无效的内核版本")
+        .context("无效的内核版本")?;
+    let (os, arch) = platform.split_once('-').unwrap();
+    ensure!(
+        fields.next() == Some(os) && fields.next() == Some(arch),
+        "Mihomo 与当前平台 {platform} 不匹配"
+    );
+    Ok(tag.to_owned())
 }
 
 fn asset(platform: &str, tag: &str) -> String {
@@ -67,4 +77,12 @@ fn platform_assets() {
         asset("darwin-arm64", "v1.19.35"),
         "mihomo-darwin-arm64-v1.19.35.gz"
     );
+}
+
+#[test]
+fn native_architecture_is_required_even_for_the_same_version() {
+    let header = "Mihomo Meta v1.19.35 darwin arm64 with go";
+    assert_eq!(parse_version(header, "darwin-arm64").unwrap(), "v1.19.35");
+    assert!(parse_version(header, "linux-amd64").is_err());
+    assert!(parse_version("Mihomo Meta v1.19.35 darwin amd64", "darwin-arm64").is_err());
 }

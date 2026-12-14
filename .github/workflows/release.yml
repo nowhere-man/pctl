@@ -54,6 +54,7 @@ jobs:
           mkdir -p "$HOME"
           target/release/pctl core install
           target/release/pctl core version
+          python3 tests/lifecycle.py target/release/pctl
           python3 tests/smoke.py target/release/pctl "$HOME/.local/bin/mihomo"
       - uses: actions/upload-artifact@v7
         with:

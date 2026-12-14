@@ -28,15 +28,61 @@ fn client() -> Result<Client> {
         .build()?)
 }
 pub fn latest(repo: &str) -> Result<Release> {
-    let release: Release = client()?
+    let http = client()?;
+    let response = http
         .get(format!(
             "https://api.github.com/repos/{repo}/releases/latest"
         ))
-        .send()?
-        .error_for_status()?
-        .json()?;
+        .send()?;
+    if matches!(response.status().as_u16(), 403 | 429) {
+        let base = format!("https://github.com/{repo}/releases");
+        let page = http
+            .get(format!("{base}/latest"))
+            .send()?
+            .error_for_status()?;
+        let tag = page
+            .url()
+            .as_str()
+            .strip_prefix(&format!("{base}/tag/"))
+            .filter(|s| {
+                s.starts_with('v')
+                    && s.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
+            })
+            .context("无法确认最新发布版本")?;
+        let html = http
+            .get(format!("{base}/expanded_assets/{tag}"))
+            .send()?
+            .error_for_status()?
+            .text()?;
+        return release_from_html(repo, tag, &html);
+    }
+    let release: Release = response.error_for_status()?.json()?;
     ensure!(release.tag_name.starts_with('v'), "上游版本格式无效");
     Ok(release)
+}
+// GitHub's public release page also publishes a digest next to each download.
+fn release_from_html(repo: &str, tag: &str, html: &str) -> Result<Release> {
+    let prefix = format!("href=\"/{repo}/releases/download/{tag}/");
+    let sha = regex::Regex::new(r"sha256:[0-9a-f]{64}")?;
+    let assets = html
+        .split(&prefix)
+        .skip(1)
+        .filter_map(|row| {
+            let name = row.split('"').next()?;
+            Some(Asset {
+                name: name.into(),
+                browser_download_url: format!(
+                    "https://github.com/{repo}/releases/download/{tag}/{name}"
+                ),
+                digest: sha.find(row).map(|m| m.as_str().to_owned()),
+            })
+        })
+        .collect();
+    Ok(Release {
+        tag_name: tag.into(),
+        assets,
+    })
 }
 impl Release {
     pub fn file(&self, name: &str) -> Result<Vec<u8>> {
@@ -102,6 +148,17 @@ pub fn replace(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn digest_is_bound_to_its_asset() {
+        let hash = format!("sha256:{}", "f".repeat(64));
+        let page = format!(
+            r#"<a href="/org/app/releases/download/v1/x">x</a>
+        <a href="/org/app/releases/download/v1/y">y</a>{hash}"#
+        );
+        let r = release_from_html("org/app", "v1", &page).unwrap();
+        assert!(r.assets[0].digest.is_none());
+        assert_eq!(r.assets[1].digest.as_ref(), Some(&hash));
+    }
     #[test]
     fn failed_check_restores_binary() {
         let dir = tempfile::tempdir().unwrap();
