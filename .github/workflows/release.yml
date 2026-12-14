@@ -1,0 +1,74 @@
+name: Test and release
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-amd64
+          - runner: macos-15
+            platform: darwin-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check and test
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add rustfmt clippy
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          sh -n install.sh
+      - name: Build
+        run: |
+          cargo build --release --locked
+          target/release/pctl version
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$(target/release/pctl version)" = "pctl $GITHUB_REF_NAME"
+          fi
+          mkdir dist
+          cp target/release/pctl dist/pctl-${{ matrix.platform }}
+      - name: Verify with native Mihomo
+        run: |
+          export HOME="$RUNNER_TEMP/pctl-home"
+          mkdir -p "$HOME"
+          target/release/pctl core install
+          target/release/pctl core version
+          python3 tests/smoke.py target/release/pctl "$HOME/.local/bin/mihomo"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pctl-${{ matrix.platform }}
+          path: dist/pctl-*
+          if-no-files-found: error
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    needs: build
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish verified binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum pctl-linux-amd64 pctl-darwin-arm64 > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "pctl $GITHUB_REF_NAME" --generate-notes pctl-* SHA256SUMS

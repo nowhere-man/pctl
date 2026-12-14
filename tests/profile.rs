@@ -1,0 +1,117 @@
+use std::{
+    fs,
+    io::{Read, Write},
+    net::TcpListener,
+    process::{Command, Stdio},
+    thread,
+};
+use tempfile::tempdir;
+
+const GOOD: &str = r#"
+mixed-port: 9999
+tun:
+  enable: true
+allow-lan: true
+external-controller: 0.0.0.0:9090
+proxies:
+  - {name: JP-01, type: http, server: localhost, port: 3211}
+  - {name: US-01, type: http, server: localhost, port: 3212}
+proxy-groups:
+  - {name: Main, type: select, proxies: [Auto, JP-01, US-01]}
+  - {name: Auto, type: url-test, proxies: [JP-01, US-01]}
+  - {name: Web, type: select, proxies: [Main, DIRECT, JP-01, US-01]}
+rules:
+  - DOMAIN,example.org,Web
+  - GEOIP,CN,DIRECT
+  - MATCH,Main
+"#;
+
+#[test]
+fn subscription_isolation_and_rollback() {
+    let home = tempdir().unwrap();
+    let dir = home.path().join(".config/pctl");
+    let bin = home.path().join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    // No system processes are touched. A real Mihomo validation runs in the smoke test.
+    for (name, to) in [
+        ("mihomo", "/usr/bin/true"),
+        ("launchctl", "/usr/bin/false"),
+        ("systemctl", "/usr/bin/false"),
+    ] {
+        std::os::unix::fs::symlink(to, bin.join(name)).unwrap();
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!(
+        "http://{}/?token=placeholder",
+        listener.local_addr().unwrap()
+    );
+    let server = thread::spawn(move || {
+        for body in [
+            GOOD,
+            &GOOD.replace("Main", "Second"),
+            "<html>bad</html>",
+            GOOD,
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0; 4096];
+            let _ = stream.read(&mut buf).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+        }
+    });
+    let run = |args: &[&str], success: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pctl"));
+        cmd.args(args)
+            .env("HOME", home.path())
+            .env("XDG_RUNTIME_DIR", home.path().join("run"))
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("http_proxy", "http://127.0.0.1:1")
+            .env("no_proxy", "")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        if args == ["sub", "add"] {
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(url.as_bytes())
+                .unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(success, out.status.success(), "{args:?} {err}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(!text.contains("placeholder") && !err.contains("placeholder"));
+        text
+    };
+    run(&["filter", "set", "jp|台湾"], true);
+    run(&["sub", "add"], true);
+    let config = || fs::read_to_string(dir.join("mihomo.yaml")).unwrap();
+    let original = config();
+    assert!(original.contains("JP-01") && original.contains("MATCH,Main"));
+    for removed in ["9999", "US-01", "Auto", "GEOIP,CN", "0.0.0.0"] {
+        assert!(!original.contains(removed));
+    }
+    assert!(original.contains("enable: false") && original.contains("mixed-port: 7890"));
+    run(&["sub", "add"], true);
+    assert_eq!(config(), original);
+    run(&["sub", "use", "2"], true);
+    assert!(config().contains("MATCH,Second"));
+    let stable = config();
+    run(&["sub", "update"], false);
+    run(&["filter", "set", "NO-MATCH"], false);
+    run(&["filter", "set", "["], false);
+    assert_eq!(config(), stable);
+    assert_eq!(run(&["filter", "show"], true).trim(), "jp|台湾");
+    run(&["sub", "remove", "1"], true);
+    assert!(!dir.join("subscriptions/1.yaml").exists());
+    assert!(run(&["sub", "list"], true).contains("* 2"));
+    server.join().unwrap();
+}
