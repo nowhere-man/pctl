@@ -76,7 +76,7 @@ flowchart LR
 | `~/.local/bin/pctl` | pctl 可执行文件 |
 | `~/.local/bin/mihomo` | Mihomo 可执行文件 |
 | `~/.config/pctl/config.toml` | 全局过滤条件、订阅清单、当前编号和每份订阅的上次选择 |
-| `~/.config/pctl/subscriptions/<id>.yaml` | 该订阅最近一次验证通过的过滤结果，供恢复和离线启动使用 |
+| `~/.config/pctl/subscriptions/<id>.yaml` | 该订阅最近一次验证通过的运行配置副本，供恢复和离线启动使用 |
 | `~/.config/pctl/mihomo.yaml` | 当前订阅的运行配置，由 pctl 生成 |
 | `~/.config/pctl/country.mmdb` | 可选的 GeoIP 数据库，各订阅共享 |
 | `$XDG_RUNTIME_DIR/pctl/mihomo.sock` | Mihomo 控制接口，缺少运行目录时使用 `~/.config/pctl/mihomo.sock` |
@@ -134,9 +134,9 @@ applied_filter = "KR|JP|TW|台湾|日本|韩国"
 ### 从订阅生成 Mihomo 配置
 
 1. 订阅缓存保留完整分流规则及其顺序。生成运行配置时按下节处理可选的 GeoIP 规则。从末尾的 `MATCH,<组名>` 解析主策略组，要求它为 `select` 且包含可直接选择的节点。缺少明确目标时报错，不猜测组名。
-2. 取过滤结果与主组内具体节点的交集作为候选。保留主组名称，成员只包含这些具体节点。移除订阅自带的 `url-test`、`fallback` 组和对它们的可选引用，避免后台测速。
-3. 其他手动策略组保留原有顺序、跟随关系及 `DIRECT`、`REJECT` 等动作，清理已删除节点的引用。若清理会改变其他组的默认动作、产生空组或留下规则无法解析的引用，拒绝该配置并指出冲突。绝不静默改为直连。
-4. 仅采纳上述节点、组和规则。固定 `mode: rule`、`mixed-port: 7890`、`allow-lan: false`，HTTP 和 SOCKS5 共用 `127.0.0.1:7890`。通过 `external-controller-unix` 指定控制套接字的绝对路径。关闭 TCP 控制端口、TUN、内置 DNS 监听和 GeoIP 自动更新，不导入订阅的其他全局设置。
+2. 取过滤结果与主组内具体节点的交集作为候选。主组只引用其他策略组时，先按引用递归展开成具体节点。保留主组名称，成员只包含这些具体节点。移除订阅自带的 `url-test`、`fallback`、`load-balance` 组和对它们的可选引用，避免后台测速。
+3. 其他手动策略组保留原有顺序、跟随关系及 `DIRECT`、`REJECT` 等动作，只保留仍然存在的成员。变空的组整体移除，引用已移除组或节点的规则改指主组，其余规则保持原顺序。`rule-providers` 原样保留，缺失时拒绝该配置。绝不把规则静默改成 `DIRECT`。
+4. 仅采纳上述节点、组、规则和被规则引用的 `rule-providers`。固定 `mode: rule`、`mixed-port: 7890`、`allow-lan: false`，HTTP 和 SOCKS5 共用 `127.0.0.1:7890`。通过 `external-controller-unix` 指定控制套接字的绝对路径。关闭 TCP 控制端口、TUN、内置 DNS 监听和 GeoIP 自动更新，不导入订阅的其他全局设置。节点按订阅原文写入，避免解析再序列化改变标量类型。
 
 例如 `MATCH,主代理` 使「主代理」成为唯一的切换目标。AI、Google、Telegram 等组默认跟随它，广告拦截组默认选择 `REJECT`。切换时只向「主代理」写入一个具体名称。无需向其他组发送选择请求，也不硬编码「主代理」。
 
@@ -144,7 +144,7 @@ applied_filter = "KR|JP|TW|台湾|日本|韩国"
 
 安装、添加或更新订阅、切换订阅和启动内核均不要求下载数据库。每次生成运行配置时，在调用 `mihomo -t` 前检查本地 `country.mmdb`，避免内核解析规则时自动下载。
 
-- 数据库缺失或不可用时，仅从运行配置中跳过依赖数据库的 `GEOIP`、`SRC-GEOIP` 规则。保留无需查库的 `LAN` 规则和其余规则的相对顺序。
+- 数据文件缺失或不可用时，仅从运行配置中跳过依赖它的 `GEOIP`、`SRC-GEOIP`、`GEOSITE`、`SRC-GEOSITE`、`IP-ASN`、`SRC-IP-ASN` 规则。`GEOIP,LAN` 和其余规则的相对顺序保持不变。判断以配置目录中内核实际使用的文件为准，包括内核此前自己下载的那份。
 - 例如跳过 `GEOIP,CN,DIRECT` 后，未命中前面规则的请求会继续匹配 `MATCH,主代理`，部分原本直连的请求可能改走代理。
 - 数据库可用时，从订阅缓存按原顺序恢复规则，无需重新下载订阅。
 

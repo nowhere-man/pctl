@@ -35,10 +35,8 @@ pub fn apply(
         validate(p, &data)?;
         let dir = p.dir.join("subscriptions");
         private_dir(&dir)?;
-        changes.write(
-            p.cache(id),
-            Some(serde_yaml_ng::to_string(&profile)?.as_bytes()),
-        )?;
+        // 缓存即已验证的运行配置，离线启动和重新解析都不需要再转换一次格式。
+        changes.write(p.cache(id), Some(&data))?;
         if active {
             changes.write(p.config(), Some(&data))?;
             if live {
