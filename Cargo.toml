@@ -1,6 +1,6 @@
 [package]
 name = "pctl"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 description = "Linux 和 macOS 上的 Mihomo 代理管理工具"
@@ -9,11 +9,12 @@ repository = "https://github.com/nowhere-man/pctl"
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-dialoguer = { version = "0.11", default-features = false, features = ["password"] }
+console = "0.15"
 flate2 = "1"
 maxminddb = "0.26"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "gzip", "rustls-tls"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"

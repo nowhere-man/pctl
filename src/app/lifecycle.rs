@@ -1,6 +1,6 @@
 use super::restore_node;
 use crate::{
-    desktop,
+    cli, desktop,
     mihomo::{Controller, config, process},
     state::{Paths, State, atomic},
 };
@@ -13,32 +13,39 @@ use std::{
 };
 
 pub fn status(p: &Paths, s: &State) -> Result<()> {
-    let live = process::running();
-    println!(
-        "Mihomo  {}\nSystem proxy  {}\nProxy address  127.0.0.1:7890",
-        if live { "running" } else { "stopped" },
-        desktop::status(p).unwrap_or("unavailable")
-    );
-    if let Ok(sub) = s.current() {
-        println!(
-            "Subscription  {}  {}",
-            sub.id,
-            crate::subscription::host(&sub.url)
-        );
-        if live {
-            let profile = super::cached(p, sub.id)?;
-            let group = profile.main_group()?;
-            println!(
-                "Main group  {}\nNode  {}",
-                group.name,
-                Controller::new(p)?.current(&group.name)?
-            );
+    let rows = cli::wait("Reading status", || -> Result<_> {
+        let live = process::running();
+        let proxy = match desktop::status(p).unwrap_or("unavailable") {
+            "pctl" => "on",
+            other => other,
+        };
+        let mut rows = vec![
+            (
+                "Mihomo",
+                if live { "running" } else { "stopped" }.to_owned(),
+            ),
+            ("System proxy", proxy.to_owned()),
+            ("Proxy address", "127.0.0.1:7890".to_owned()),
+        ];
+        if let Ok(sub) = s.current() {
+            rows.push((
+                "Subscription",
+                format!("{}-{}", sub.id, crate::subscription::host(&sub.url)),
+            ));
+            if live {
+                let profile = super::cached(p, sub.id)?;
+                let group = profile.main_group()?;
+                rows.push(("Main group", group.name.clone()));
+                rows.push(("Node", Controller::new(p)?.current(&group.name)?));
+            } else {
+                rows.push(("Node", "not active".to_owned()));
+            }
         } else {
-            println!("Node  not active");
+            rows.push(("Subscription", "none".to_owned()));
         }
-    } else {
-        println!("No subscription selected");
-    }
+        Ok(rows)
+    })?;
+    cli::status(&rows);
     Ok(())
 }
 
@@ -60,7 +67,6 @@ pub fn start(p: &Paths, s: &mut State) -> Result<()> {
     }
     desktop::enable(p)
         .context("Mihomo is running but the system proxy could not be set, try pctl on")?;
-    println!("Mihomo started, system proxy enabled");
     Ok(())
 }
 
@@ -90,6 +96,5 @@ pub fn stop(p: &Paths) -> Result<()> {
     process::stop()?;
     desktop
         .context("the core stopped but the system proxy could not be disabled, retry pctl stop")?;
-    println!("Mihomo stopped");
     Ok(())
 }

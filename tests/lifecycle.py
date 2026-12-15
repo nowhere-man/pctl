@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import select
 import socket
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from urllib.parse import unquote, urlsplit
 pctl = Path(sys.argv[1]).resolve()
 selected = "slow"
 writes = []
+measurements = []
 
 
 class Controller(BaseHTTPRequestHandler):
@@ -29,11 +31,15 @@ class Controller(BaseHTTPRequestHandler):
     def do_GET(self):
         path = unquote(urlsplit(self.path).path)
         if path == "/version":
-            self.respond({"version": "test"})
+            # The readiness probe only reads the status code.
+            self.send_response(200)
+            self.end_headers()
         elif path == "/proxies/Main":
             self.respond({"now": selected})
         else:
-            delays = {"/proxies/slow/delay": 60, "/proxies/日本 01/delay": 20}
+            measurements.append(path)
+            delays = {"/proxies/slow/delay": 1023, "/proxies/日本 01/delay": 20,
+                      "/proxies/dead/delay": 0}
             self.respond({"delay": delays[path]})
 
     def do_PUT(self):
@@ -41,7 +47,8 @@ class Controller(BaseHTTPRequestHandler):
         assert self.path == "/proxies/Main"
         selected = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["name"]
         writes.append(selected)
-        self.respond({})
+        self.send_response(204)
+        self.end_headers()
 
 
 # Platform commands send start/stop events to this test's private supervisor.
@@ -117,8 +124,8 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         path.chmod(0o755)
     profile = root / ".config/pctl/subscriptions/1.yaml"
     profile.parent.mkdir(parents=True)
-    profile.write_text("""proxies: [{name: slow}, {name: 日本 01}]
-proxy-groups: [{name: Main, type: select, proxies: [slow, 日本 01]}]
+    profile.write_text("""proxies: [{name: slow, type: trojan}, {name: 日本 01, type: http}, {name: dead, type: vless}]
+proxy-groups: [{name: Main, type: select, proxies: [slow, dead, 日本 01]}]
 rules: ['MATCH,Main']
 """)
     state = root / ".config/pctl/config.toml"
@@ -130,16 +137,66 @@ rules: ['MATCH,Main']
     def run(*args):
         return subprocess.check_output([pctl, *args], env=env, text=True, timeout=15)
 
-    run("start")
-    assert writes == ["日本 01"] and "日本 01" in state.read_text()
-    assert "System proxy  pctl" in run("status")
-    report = run("test")
-    assert report.index("日本 01") < report.index("slow") and len(writes) == 1
-    run("auto")
-    assert writes == ["日本 01"] * 2
-    run("restart")
-    assert writes == ["日本 01"] * 3
-    run("stop")
-    assert "System proxy  off" in run("status")
+    started = run("start")
+    assert len(measurements) == 3 and writes == ["日本 01"], (measurements, writes)
+    assert started == run("status") and "\x1b" not in started
+    assert "System proxy   on" in started and "Subscription   1-example.org" in started
+    assert "Node           日本 01" in started
+
+    def check_table(report, current):
+        header, fast, slow, dead = report.splitlines()
+        assert fast.endswith("日本 01") and slow.endswith("slow") and dead.endswith("dead")
+        for line, kind, delay in [(fast, "http", "20 ms"), (slow, "trojan", "1023 ms"),
+                                  (dead, "vless", "timeout")]:
+            assert line.index(delay) == header.index("Latency")
+            assert line.index(kind) == header.index("Type")
+            assert line.startswith("*") == line.endswith(current)
+        assert fast.index("日本") == slow.index("slow") == dead.index("dead") == header.index("Node")
+
+    check_table(run("test"), "日本 01")
+    assert len(writes) == 1 and len(measurements) == 6
+    check_table(run("auto"), "日本 01")
+    assert writes == ["日本 01"] * 2 and len(measurements) == 9
+    assert run("restart") == run("status")
+    assert writes == ["日本 01"] * 3 and len(measurements) == 9
+    # Arrow up from the first item wraps to the last reachable node, skipping timeouts.
+    master, slave = os.openpty()
+    try:
+        tty_env = dict(env, TERM="xterm-256color", CLICOLOR="1")
+        tty_env.pop("NO_COLOR", None)
+        with subprocess.Popen([pctl, "select"], env=tty_env, stdin=slave, stderr=slave,
+                              stdout=subprocess.PIPE, text=True) as child:
+            try:
+                menu = b""
+                for marker, key in [(b"timeout", b"\x1b[A"), (b"[2/2]", b"\r")]:
+                    while marker not in menu:
+                        assert select.select([master], [], [], 5)[0], menu
+                        menu += os.read(master, 4096)
+                    os.write(master, key)
+                report, _ = child.communicate(timeout=5)
+                assert child.returncode == 0 and b"\x1b[1mLatency" in menu
+                assert menu.index(b"20 ms") < menu.index(b"1023 ms") < menu.index(b"timeout")
+                check_table(report, "slow")
+                assert writes[-1] == "slow"
+            finally:
+                if child.poll() is None:
+                    child.kill()
+    finally:
+        os.close(master)
+        os.close(slave)
+    before = len(measurements)
+    assert "Node           slow" in run("restart")
+    assert len(measurements) == before
+    profile.write_text(profile.read_text().replace("[slow, dead, 日本 01]", "[dead, 日本 01]"))
+    assert "Node           日本 01" in run("restart")
+    assert len(measurements) == before + 2
+    stopped = run("stop")
+    assert stopped == run("status") and "System proxy   off" in stopped
+    assert "Mihomo         stopped" in stopped
+    profile.write_text(profile.read_text().replace("[dead, 日本 01]", "[dead]"))
+    previous = state.read_bytes()
+    failed = subprocess.run([pctl, "start"], env=env, capture_output=True, text=True, timeout=15)
+    assert failed.returncode != 0 and "no reachable node" in failed.stderr, failed
+    assert state.read_bytes() == previous and not (root / "up").exists()
     (root / "events").write_text("quit\n")
-    print("Isolated start, fastest node, read-only ranking, restart and stop OK")
+    print("Isolated startup, ranking, auto, restart and stop OK")

@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::{Read, Write},
+    io::{BufRead, BufReader, Write},
     net::TcpListener,
     process::{Command, Stdio},
     thread,
@@ -52,7 +52,7 @@ fn subscription_isolation_and_rollback() {
     }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!(
-        "http://{}/?token=placeholder",
+        "http://{}/?token=placeholder&key=hello+world%2F$test!",
         listener.local_addr().unwrap()
     );
     let server = thread::spawn(move || {
@@ -64,8 +64,9 @@ fn subscription_isolation_and_rollback() {
             MIXED,
         ] {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0; 4096];
-            let _ = stream.read(&mut buf).unwrap();
+            let mut request = String::new();
+            BufReader::new(&stream).read_line(&mut request).unwrap();
+            assert!(request.starts_with("GET /?token=placeholder&key=hello+world%2F$test! "));
             write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -106,6 +107,18 @@ fn subscription_isolation_and_rollback() {
     run(&["sub", "add"], true);
     let config = || fs::read_to_string(dir.join("mihomo.yaml")).unwrap();
     let original = config();
+    let cache = fs::read_to_string(dir.join("subscriptions/1.yaml")).unwrap();
+    assert!(cache.contains("GEOIP,CN,DIRECT"));
+    for setting in [
+        "log-level: error",
+        "ipv6: false",
+        "unified-delay: true",
+        "tcp-concurrent: true",
+        "geo-auto-update: false",
+    ] {
+        assert!(original.contains(setting), "{setting}");
+    }
+    assert!(original.contains("DOMAIN,example.org,Web"));
     assert!(original.contains("JP-01") && original.contains("MATCH,Main"));
     for removed in ["9999", "US-01", "Auto", "GEOIP,CN", "0.0.0.0"] {
         assert!(!original.contains(removed));
@@ -115,6 +128,8 @@ fn subscription_isolation_and_rollback() {
     assert_eq!(config(), original);
     run(&["sub", "use", "2"], true);
     assert!(config().contains("MATCH,Second"));
+    run(&["logs", "level"], false);
+    run(&["sub", "add", &url], false);
     let stable = config();
     run(&["sub", "update"], false);
     run(&["filter", "set", "name=NO-MATCH"], false);
@@ -124,12 +139,14 @@ fn subscription_isolation_and_rollback() {
     run(&["filter", "set", "jp|台湾"], false);
     run(&["filter", "set", "type!=http"], true);
     let mixed = config();
+    assert!(mixed.contains("log-level: error"));
     assert!(
         mixed.contains("US-01") && !mixed.contains("JP-01"),
         "{mixed}"
     );
     run(&["sub", "remove", "1"], true);
     assert!(!dir.join("subscriptions/1.yaml").exists());
-    assert!(run(&["sub", "list"], true).contains("* 2"));
+    let list = run(&["sub", "list"], true);
+    assert_eq!(list, "  ID  Host\n* 2   127.0.0.1\n");
     server.join().unwrap();
 }

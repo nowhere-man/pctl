@@ -4,14 +4,14 @@ mod lifecycle;
 use crate::{
     cli::{self, Command, Core, Filter, Geoip, Sub},
     core, desktop, download, geoip,
-    mihomo::{Controller, config, process},
+    mihomo::{Controller, config, logs, process},
     node,
     state::{Paths, State, Subscription, atomic},
     subscription::{self, Profile},
     update,
 };
 use anyhow::{Context, Result, bail, ensure};
-use std::{fs, io::Write};
+use std::{collections::HashMap, fs, io::Write};
 
 pub fn run(cmd: Command) -> Result<()> {
     match cmd {
@@ -30,14 +30,20 @@ pub fn run(cmd: Command) -> Result<()> {
         Command::Cleanup => return desktop::disable(&p),
         Command::Stop => {
             let _lock = p.lock()?;
-            return lifecycle::stop(&p);
+            cli::wait("Stopping Mihomo", || lifecycle::stop(&p))?;
+            return lifecycle::status(&p, &p.load()?);
         }
+        Command::RunCore => return process::run_core(&p),
+        Command::LogSink => return logs::capture(&p.dir, std::io::stdin().lock()),
         Command::Logs => {
-            println!("{}", process::logs(&p)?);
+            println!("{}", cli::wait("Reading logs", || logs::recent(&p.dir))?);
             return Ok(());
         }
         Command::Core(Core::Version) => {
-            println!("Mihomo {}", core::version(&p.core())?);
+            println!(
+                "Mihomo {}",
+                cli::wait("Reading Mihomo version", || core::version(&p.core()))?
+            );
             return Ok(());
         }
         Command::Sub(Sub::Add) => {
@@ -59,9 +65,13 @@ pub fn run(cmd: Command) -> Result<()> {
         }
         Command::Sub(Sub::Use { number: None }) => {
             let before = p.load()?;
-            let rows = list(&before);
-            ensure!(!rows.is_empty(), "run pctl sub add first");
-            let Some(index) = cli::choose("Select a subscription", &rows)? else {
+            ensure!(!before.subscriptions.is_empty(), "run pctl sub add first");
+            let Some(index) = list(&before).choose(
+                "Select a subscription",
+                current(&before),
+                before.subscriptions.len(),
+            )?
+            else {
                 return Ok(());
             };
             let _lock = p.lock()?;
@@ -78,18 +88,21 @@ pub fn run(cmd: Command) -> Result<()> {
     let _lock = p.lock()?;
     let mut s = p.load()?;
     match cmd {
-        Command::Start => lifecycle::start(&p, &mut s),
-        Command::Restart => {
-            lifecycle::stop(&p)?;
-            lifecycle::start(&p, &mut s)
+        Command::Start | Command::Restart => {
+            cli::wait("Starting Mihomo", || {
+                if matches!(cmd, Command::Restart) {
+                    lifecycle::stop(&p)?;
+                }
+                lifecycle::start(&p, &mut s)
+            })?;
+            lifecycle::status(&p, &s)
         }
         Command::Status => lifecycle::status(&p, &s),
         Command::Sub(Sub::List) => {
-            for item in list(&s) {
-                println!("{item}");
-            }
             if s.subscriptions.is_empty() {
                 println!("No subscriptions yet");
+            } else {
+                list(&s).print(current(&s));
             }
             Ok(())
         }
@@ -100,7 +113,9 @@ pub fn run(cmd: Command) -> Result<()> {
                 .context("choose a subscription first")?;
             refresh(&p, s, id, true)
         }
-        Command::Sub(Sub::Remove { number }) => activate::remove(&p, s, number),
+        Command::Sub(Sub::Remove { number }) => {
+            cli::wait("Removing subscription", || activate::remove(&p, s, number))
+        }
         Command::Filter(Filter::Show) => {
             println!("{}", s.filter);
             Ok(())
@@ -122,17 +137,30 @@ pub fn run(cmd: Command) -> Result<()> {
                 println!("GeoIP database is ready");
                 return Ok(());
             }
-            let data = geoip::fetch()?;
-            if let Some(id) = s.active_id {
-                activate::apply(&p, s, id, cached(&p, id)?, Some(&data))?;
-            } else {
-                atomic(&p.db(), &data)?;
-            }
+            cli::wait("Downloading and applying GeoIP", || {
+                let data = geoip::fetch()?;
+                if let Some(id) = s.active_id {
+                    activate::apply(&p, s, id, cached(&p, id)?, Some(&data))
+                } else {
+                    atomic(&p.db(), &data)
+                }
+            })?;
             println!("GeoIP database is ready");
             Ok(())
         }
         Command::Core(op) => {
-            if let Some(exe) = core::prepare(&p, matches!(op, Core::Check))? {
+            let (message, release) = cli::wait("Checking Mihomo version", || {
+                core::check(&p, matches!(op, Core::Install))
+            })?;
+            println!("{message}");
+            let Some(release) = release else {
+                return Ok(());
+            };
+            if matches!(op, Core::Check) {
+                return Ok(());
+            }
+            cli::wait("Downloading and installing Mihomo", || {
+                let exe = core::prepare(&p, &release)?;
                 let live = process::running();
                 if live {
                     lifecycle::stop(&p)?;
@@ -148,32 +176,34 @@ pub fn run(cmd: Command) -> Result<()> {
                     lifecycle::start(&p, &mut p.load()?)
                         .context("failed to restart the previous core")?;
                 }
-                result?;
-                println!("Mihomo installed");
-            }
+                result
+            })?;
+            println!("Mihomo {} installed", release.tag_name);
             Ok(())
         }
-        Command::Update => update::run(&p),
+        Command::Update => {
+            let message = cli::wait("Updating pctl", || update::run(&p))?;
+            println!("{message}");
+            Ok(())
+        }
         _ => unreachable!(),
     }
 }
 
-fn list(s: &State) -> Vec<String> {
+fn current(s: &State) -> Option<usize> {
     s.subscriptions
         .iter()
-        .map(|sub| {
-            format!(
-                "{} {}  {}",
-                if s.active_id == Some(sub.id) {
-                    "*"
-                } else {
-                    " "
-                },
-                sub.id,
-                subscription::host(&sub.url)
-            )
-        })
-        .collect()
+        .position(|sub| Some(sub.id) == s.active_id)
+}
+
+fn list(s: &State) -> cli::Table {
+    cli::Table::new(
+        ["ID", "Host"],
+        s.subscriptions
+            .iter()
+            .map(|sub| [sub.id.to_string(), subscription::host(&sub.url)])
+            .collect(),
+    )
 }
 
 fn switch(p: &Paths, mut s: State, id: u64) -> Result<()> {
@@ -184,18 +214,21 @@ fn switch(p: &Paths, mut s: State, id: u64) -> Result<()> {
     refresh(p, s, id, false)
 }
 fn refresh(p: &Paths, mut s: State, id: u64, force: bool) -> Result<()> {
-    let idx = s.index(id)?;
-    let sub = &mut s.subscriptions[idx];
-    let profile = if force || sub.applied_filter != s.filter || !p.cache(id).exists() {
-        let data = subscription::fetch(&sub.url)?;
-        let profile = Profile::parse(&data)?.filtered(&node::Filter::parse(&s.filter)?)?;
-        sub.applied_filter = s.filter.clone();
-        profile
-    } else {
-        cached(p, id)?
-    };
-    let count = profile.main_group()?.proxies.len();
-    activate::apply(p, s, id, profile, None)?;
+    let count = cli::wait("Applying subscription", || -> Result<_> {
+        let idx = s.index(id)?;
+        let sub = &mut s.subscriptions[idx];
+        let profile = if force || sub.applied_filter != s.filter || !p.cache(id).exists() {
+            let data = subscription::fetch(&sub.url)?;
+            let profile = Profile::parse(&data)?.filtered(&node::Filter::parse(&s.filter)?)?;
+            sub.applied_filter = s.filter.clone();
+            profile
+        } else {
+            cached(p, id)?
+        };
+        let count = profile.main_group()?.proxies.len();
+        activate::apply(p, s, id, profile, None)?;
+        Ok(count)
+    })?;
     println!("Subscription {id}: {count} candidate nodes");
     Ok(())
 }
@@ -236,55 +269,63 @@ fn nodes(p: &Paths, cmd: Command) -> Result<()> {
     let profile = Profile::parse(&data)?;
     let group = profile.main_group()?;
     let c = Controller::new(p)?;
-    ensure!(process::running() && c.ready(), "run pctl start first");
-    let old = c.current(&group.name)?;
-    let ranked = node::rank(&group.proxies, |n| c.delay(n));
-    let mut available = vec![];
-    let mut choices = vec![];
-    for (name, delay) in ranked {
-        let mark = if name == old { "*" } else { " " };
-        let label = match delay {
-            Some(ms) => format!("{mark} {ms:>5} ms  {name}"),
-            None => format!("{mark}   timeout   {name}"),
-        };
-        if matches!(cmd, Command::Test) || delay.is_none() {
-            println!("{label}");
-        }
-        if delay.is_some() {
-            available.push(name);
-            choices.push(label);
-        }
-    }
-    if matches!(cmd, Command::Test) {
+    let (old, ranked) = cli::wait("Measuring latency", || -> Result<_> {
+        ensure!(process::running() && c.ready(), "run pctl start first");
+        let old = c.current(&group.name)?;
+        Ok((old, node::rank(&group.proxies, |n| c.delay(n))))
+    })?;
+    let kinds: HashMap<_, _> = profile
+        .proxies
+        .iter()
+        .map(|proxy| (proxy.name.as_str(), proxy.kind.as_str()))
+        .collect();
+    let rows = ranked
+        .iter()
+        .map(|&(name, delay)| {
+            let latency = delay.map_or_else(|| "timeout".into(), |ms| format!("{ms} ms"));
+            let kind = kinds
+                .get(name)
+                .copied()
+                .filter(|k| !k.is_empty())
+                .unwrap_or("-");
+            [latency, kind.to_owned(), name.to_owned()]
+        })
+        .collect();
+    let table = cli::Table::new(["Latency", "Type", "Node"], rows);
+    let current = ranked.iter().position(|&(name, _)| name == old);
+    let available = ranked.partition_point(|(_, d)| d.is_some());
+    if matches!(cmd, Command::Test) || available == 0 {
+        table.print(current);
+        ensure!(
+            matches!(cmd, Command::Test),
+            "no reachable node, the current selection is unchanged"
+        );
         return Ok(());
     }
-    ensure!(
-        !available.is_empty(),
-        "no reachable node, the current selection is unchanged"
-    );
     let idx = if matches!(cmd, Command::Select) {
-        let Some(idx) = cli::choose("Select a node", &choices)? else {
+        let Some(idx) = table.choose("Select a node", current, available)? else {
             return Ok(());
         };
         idx
     } else {
         0
     };
-    let _lock = p.lock()?;
-    ensure!(
-        p.load()? == s && fs::read(p.cache(id))? == data && c.current(&group.name)? == old,
-        "subscription or node changed, please choose again"
-    );
-    let index = s.index(id)?;
-    s.subscriptions[index].selected = Some(available[idx].into());
-    if let Err(err) = c
-        .select(&group.name, available[idx])
-        .and_then(|_| p.save(&s))
-    {
-        c.select(&group.name, &old)
-            .context("failed to restore the previous node")?;
-        return Err(err);
-    }
-    println!("Selected {}", choices[idx]);
+    let target = ranked[idx].0;
+    cli::wait("Selecting node", || -> Result<()> {
+        let _lock = p.lock()?;
+        ensure!(
+            p.load()? == s && fs::read(p.cache(id))? == data && c.current(&group.name)? == old,
+            "subscription or node changed, please choose again"
+        );
+        let index = s.index(id)?;
+        s.subscriptions[index].selected = Some(target.into());
+        if let Err(err) = c.select(&group.name, target).and_then(|_| p.save(&s)) {
+            c.select(&group.name, &old)
+                .context("failed to restore the previous node")?;
+            return Err(err);
+        }
+        Ok(())
+    })?;
+    table.print(Some(idx));
     Ok(())
 }

@@ -15,6 +15,7 @@ pctl sub add  # add a subscription
 pctl start    # enable the system proxy
 ```
 
+
 ## Start, stop and status
 
 | Command | Usage |
@@ -23,20 +24,15 @@ pctl start    # enable the system proxy
 | `pctl stop` | Disable the system proxy and stop Mihomo |
 | `pctl restart` | Restart Mihomo and enable the system proxy |
 | `pctl status` | Show the core, system proxy, subscription and node |
-| `pctl logs` | Show the Mihomo log |
-
-## Terminal proxy
-
-```sh
-pctl on     # set the proxy variables in this terminal
-pctl off    # clear the proxy variables in this terminal
-```
+| `pctl logs` | Show the last 100 lines of the Mihomo log |
+| `pctl on` | Set proxy variables in this terminal |
+| `pctl off` | Clear those variables in this terminal |
 
 ## Subscriptions
 
 | Command | Usage |
 | --- | --- |
-| `pctl sub add` | Add a subscription by URL |
+| `pctl sub add` | Prompt for a subscription URL |
 | `pctl sub list` | List subscriptions |
 | `pctl sub use` | Pick the active subscription from a list |
 | `pctl sub use <number>` | Make the numbered subscription active |
@@ -61,6 +57,7 @@ pctl filter clear                           # clear the filter
 | `pctl test` | List nodes by latency, keep the current one |
 | `pctl select` | Measure latency, then pick a node |
 | `pctl auto` | Measure latency and switch to the fastest node |
+
 
 ## Version and updates
 
@@ -92,7 +89,7 @@ pctl
 ├── on                    Enable the proxy in this terminal
 ├── off                   Clear the proxy in this terminal
 ├── sub                   Subscriptions
-│   ├── add               Add a subscription by URL
+│   ├── add               Prompt for a subscription URL
 │   ├── list              List subscriptions
 │   ├── use [number]      Switch the active subscription
 │   ├── update [number]   Refresh the active or numbered subscription

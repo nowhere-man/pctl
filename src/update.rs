@@ -2,11 +2,10 @@ use crate::{core::PLATFORM, download, state::Paths};
 use anyhow::{Result, ensure};
 use std::process::Command;
 
-pub fn run(p: &Paths) -> Result<()> {
+pub fn run(p: &Paths) -> Result<String> {
     let release = download::latest(download::PCTL)?;
     if release.tag_name == concat!("v", env!("CARGO_PKG_VERSION")) {
-        println!("pctl is up to date");
-        return Ok(());
+        return Ok("pctl is up to date".into());
     }
     let data = release.file(&format!("pctl-{PLATFORM}"))?;
     let file = download::binary(&p.bin, &data)?;
@@ -17,6 +16,5 @@ pub fn run(p: &Paths) -> Result<()> {
         "downloaded pctl version mismatch"
     );
     file.persist(p.bin.join("pctl"))?;
-    println!("Installed pctl {}", release.tag_name);
-    Ok(())
+    Ok(format!("Installed pctl {}", release.tag_name))
 }

@@ -37,23 +37,46 @@ fn asset(platform: &str, tag: &str) -> String {
         _ => unreachable!(),
     }
 }
-pub fn prepare(p: &Paths, check_only: bool) -> Result<Option<tempfile::TempPath>> {
-    let release = download::latest(download::MIHOMO)?;
-    let latest = &release.tag_name;
+
+pub fn check(p: &Paths, install: bool) -> Result<(String, Option<download::Release>)> {
     let current = if p.core().is_file() {
-        version(&p.core()).ok()
+        match version(&p.core()) {
+            Ok(tag) => Some(tag),
+            Err(_) if install => None,
+            Err(err) => return Err(err),
+        }
     } else {
         None
     };
-    println!(
-        "Mihomo installed: {}, latest: {latest}",
-        current.as_deref().unwrap_or("not installed")
-    );
-    if check_only || current.as_ref() == Some(latest) {
-        return Ok(None);
+    let release = download::latest(download::MIHOMO)?;
+    let (message, needed) = compare(current.as_deref(), &release.tag_name)?;
+    Ok((message, needed.then_some(release)))
+}
+
+fn compare(current: Option<&str>, latest: &str) -> Result<(String, bool)> {
+    let parse = |tag: &str| semver::Version::parse(tag.trim_start_matches('v'));
+    let upstream = parse(latest).context("unrecognized upstream Mihomo version")?;
+    let Some(local) = current else {
+        return Ok((format!("Mihomo is not installed. Latest: {latest}"), true));
+    };
+    let ordering = parse(local)?.cmp_precedence(&upstream);
+    if ordering.is_eq() {
+        return Ok((format!("Mihomo {local} is already up-to-date"), false));
     }
+    let status = if ordering.is_lt() {
+        "update available"
+    } else {
+        "local version is newer"
+    };
+    Ok((
+        format!("Mihomo {status}\nInstalled  {local}\nLatest     {latest}"),
+        ordering.is_lt(),
+    ))
+}
+
+pub fn prepare(p: &Paths, release: &download::Release) -> Result<tempfile::TempPath> {
+    let latest = &release.tag_name;
     let name = asset(PLATFORM, latest);
-    println!("Downloading {name}");
     let compressed = release.file(&name)?;
     let mut data = vec![];
     flate2::read::GzDecoder::new(&compressed[..])
@@ -67,7 +90,7 @@ pub fn prepare(p: &Paths, check_only: bool) -> Result<Option<tempfile::TempPath>
     if p.config().exists() {
         config::validate(p, &exe, &p.config())?;
     }
-    Ok(Some(exe))
+    Ok(exe)
 }
 
 #[test]
@@ -88,4 +111,15 @@ fn native_architecture_is_required_even_for_the_same_version() {
     assert_eq!(parse_version(header, "darwin-arm64").unwrap(), "v1.19.35");
     assert!(parse_version(header, "linux-amd64").is_err());
     assert!(parse_version("Mihomo Meta v1.19.35 darwin amd64", "darwin-arm64").is_err());
+}
+
+#[test]
+fn compare_stable_versions_without_downgrading() {
+    assert!(compare(None, "v1.19.10").unwrap().1);
+    let (message, needed) = compare(Some("v1.19.10"), "v1.19.10").unwrap();
+    assert!(!needed && message.contains("already up-to-date"));
+    let (message, needed) = compare(Some("v1.19.9"), "v1.19.10").unwrap();
+    assert!(needed && message.contains("v1.19.9") && message.contains("v1.19.10"));
+    assert!(!compare(Some("v1.20.0"), "v1.19.10").unwrap().1);
+    assert!(compare(Some("v1.19.10-rc.1"), "v1.19.10").unwrap().1);
 }

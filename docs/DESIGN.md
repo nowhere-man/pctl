@@ -40,7 +40,8 @@ flowchart LR
 | `node/latency.rs` | 控制测速并发和超时，稳定排序 | 排名、失败项和最快可用项 |
 | `mihomo/config.rs` | 生成固定网络设置和 YAML，调用内核验证 | 通过验证的候选配置或校验错误 |
 | `mihomo/client.rs` | 封装 Unix socket、协议编码、单节点测速、切换和重载 | 延迟、实际选择或内核错误 |
-| `mihomo/process.rs` | 管理指定的 systemd 单元或 launchd 作业，检查就绪，读取日志 | 进程状态和日志 |
+| `mihomo/process.rs` | 管理指定的 systemd 单元或 launchd 作业，启动内核与日志进程 | 进程状态 |
+| `mihomo/logs.rs` | 持续写入并轮转内核日志，读取时过滤常见凭据 | 最近 100 行 |
 | `desktop.rs` | 读取、设置和核对系统代理 | 已启用、已关闭、其他代理或不可访问 |
 | `state.rs` | 管理编号、文件锁、持久化、文件替换与恢复 | 状态快照和提交结果 |
 | `core.rs`、`update.rs` | 分别负责 Mihomo 和 pctl 的版本、发布文件选择与替换 | 版本信息或替换结果 |
@@ -76,9 +77,16 @@ flowchart LR
 | `~/.local/bin/pctl` | pctl 可执行文件 |
 | `~/.local/bin/mihomo` | Mihomo 可执行文件 |
 | `~/.config/pctl/config.toml` | 全局过滤条件、订阅清单、当前编号和每份订阅的上次选择 |
-| `~/.config/pctl/subscriptions/<id>.yaml` | 该订阅最近一次验证通过的运行配置副本，供恢复和离线启动使用 |
+| `~/.config/pctl/subscriptions/<id>.yaml` | 过滤后的节点、组和分流规则，保留缺库时暂不启用的规则 |
 | `~/.config/pctl/mihomo.yaml` | 当前订阅的运行配置，由 pctl 生成 |
 | `~/.config/pctl/country.mmdb` | 可选的 GeoIP 数据库，各订阅共享 |
+| `~/.config/pctl/shell.sh` | 安装脚本生成的 PATH 设置和终端代理函数 |
+| `~/.config/pctl/lock` | pctl 的文件锁，命令退出后释放锁，文件可以保留 |
+| `~/.config/pctl/cache.db` | Mihomo 内部缓存，pctl 的节点选择另存于 config.toml |
+| `~/.config/pctl/mihomo.plist` | macOS 当前图形会话的 launchd 作业配置 |
+| `~/.config/pctl/mihomo.log`、`.1`、`.2` | 内核的标准输出和错误输出，每份上限 5 MiB，保留两份备份 |
+| `~/.config/pctl/proxy-service` | macOS 启用代理时记录的网络服务名，正常关闭后删除 |
+| `$XDG_RUNTIME_DIR/systemd/user/pctl-mihomo.service` | Linux 用户会话内的临时服务单元 |
 | `$XDG_RUNTIME_DIR/pctl/mihomo.sock` | Mihomo 控制接口，缺少运行目录时使用 `~/.config/pctl/mihomo.sock` |
 
 以下 TOML 展示两份订阅的状态。用户只输入 URL，编号由 pctl 分配。命令行中的 `<number>` 对应订阅的 `id`，删除后不重排或复用编号。
@@ -109,7 +117,7 @@ applied_filter = "KR|JP|TW|台湾|日本|韩国"
 ### 单一生效配置
 
 - 每次添加只接收一个订阅 URL，不提供本地文件导入。以 Clash Meta 客户端标识请求包含 `proxies`、`proxy-groups`、`rules` 的 YAML。拒绝空响应、HTML、缺少必要结构或引用无法解析的配置。
-- `pctl sub add` 按提示读取 URL，首份订阅自动启用。添加后续订阅只保存其配置。`pctl sub list` 列出编号并标记当前项。
+- `pctl sub add` 提示输入 URL，输入时可见。按行读取标准输入，包含 `?`、`&` 等字符的 URL 可直接粘贴，无需引号。首份订阅自动启用。添加后续订阅只保存其配置。`pctl sub list` 列出编号并标记当前项。
 - `pctl sub update [number]` 默认刷新当前订阅，指定编号时只更新对应订阅。更新非当前订阅不切换订阅或重载内核。添加、更新及重定向请求均强制直连，忽略环境变量和桌面代理。
 - `pctl sub remove <number>` 删除指定记录及缓存。运行中禁止删除当前订阅。停止后删除当前订阅会同时清除当前编号和运行配置，保留其余订阅，等待显式切换。
 
@@ -136,7 +144,7 @@ applied_filter = "KR|JP|TW|台湾|日本|韩国"
 1. 订阅缓存保留完整分流规则及其顺序。生成运行配置时按下节处理可选的 GeoIP 规则。从末尾的 `MATCH,<组名>` 解析主策略组，要求它为 `select` 且包含可直接选择的节点。缺少明确目标时报错，不猜测组名。
 2. 取过滤结果与主组内具体节点的交集作为候选。主组只引用其他策略组时，先按引用递归展开成具体节点。保留主组名称，成员只包含这些具体节点。移除订阅自带的 `url-test`、`fallback`、`load-balance` 组和对它们的可选引用，避免后台测速。
 3. 其他手动策略组保留原有顺序、跟随关系及 `DIRECT`、`REJECT` 等动作，只保留仍然存在的成员。变空的组整体移除，引用已移除组或节点的规则改指主组，其余规则保持原顺序。`rule-providers` 原样保留，缺失时拒绝该配置。绝不把规则静默改成 `DIRECT`。
-4. 仅采纳上述节点、组、规则和被规则引用的 `rule-providers`。固定 `mode: rule`、`mixed-port: 7890`、`allow-lan: false`，HTTP 和 SOCKS5 共用 `127.0.0.1:7890`。通过 `external-controller-unix` 指定控制套接字的绝对路径。关闭 TCP 控制端口、TUN、内置 DNS 监听和 GeoIP 自动更新，不导入订阅的其他全局设置。节点按订阅原文写入，避免解析再序列化改变标量类型。
+4. 仅采纳上述节点、组、规则和被规则引用的 `rule-providers`。固定 `mode: rule`、`mixed-port: 7890`、`allow-lan: false`，HTTP 和 SOCKS5 共用 `127.0.0.1:7890`。通过 `external-controller-unix` 指定控制套接字的绝对路径。启用统一延迟和 TCP 并发连接，关闭 IPv6、TCP 控制端口、TUN、内置 DNS 监听和 Geo 自动更新，不导入订阅的其他全局设置。节点按订阅原文写入，避免解析再序列化改变标量类型。
 
 例如 `MATCH,主代理` 使「主代理」成为唯一的切换目标。AI、Google、Telegram 等组默认跟随它，广告拦截组默认选择 `REJECT`。切换时只向「主代理」写入一个具体名称。无需向其他组发送选择请求，也不硬编码「主代理」。
 
@@ -161,7 +169,7 @@ flowchart TD
     A[候选配置通过校验] --> B{Mihomo 正在运行？}
     B -->|否| C[保存配置并保持停止]
     B -->|是| D[重载候选配置或按需重启]
-    D --> E[核对主组和候选节点，恢复选择或执行一次 auto]
+    D --> E[恢复历史节点，缺失时测速选择最快节点]
     E -->|成功| F[保存配置和当前编号]
     D -->|失败| G[重载旧配置并恢复原选择]
     E -->|失败| G
@@ -171,21 +179,22 @@ flowchart TD
 
 ## 5. 启动与节点选择
 
-Linux 在 `$XDG_RUNTIME_DIR/systemd/user/` 创建临时单元 `pctl-mihomo.service`，以绝对路径运行安装目录中的 Mihomo，清除内核进程继承的代理变量。macOS 在配置目录生成 `mihomo.plist`，通过 `launchctl bootstrap` 加载到当前图形会话，不写入 LaunchAgents。进程操作只针对 pctl 管理的实例。
+Linux 在 `$XDG_RUNTIME_DIR/systemd/user/` 创建临时单元 `pctl-mihomo.service`，以绝对路径运行安装目录中的 Mihomo，清除内核进程继承的代理变量。macOS 在配置目录生成 `mihomo.plist`，通过 `launchctl bootstrap` 加载到当前图形会话，不写入 LaunchAgents。进程操作只针对 pctl 管理的实例。两平台均通过 `pctl run-core` 启动，先连接日志管道，再用 Mihomo 替换启动进程，保留服务主 PID。辅助进程 `pctl log-sink` 负责轮转，管道关闭后退出。
 
 - `pctl start` 启动内核，确认控制接口和代理端口就绪，按下表选定节点后开启系统代理。重复执行时核对代理设置，不创建第二个实例。
 - `pctl stop` 先关闭指向本机 Mihomo 的系统代理，再停止内核。内核已退出时也检查残留的代理设置。
 - `pctl restart` 执行停止和启动流程。重启失败时不把系统代理指向未就绪的端口。
 - `pctl status` 分别显示内核运行状态、系统代理状态、当前订阅编号和实际选中的节点。内核停止时标明节点未生效，不把历史选择当作运行状态。
-- `pctl logs` 读取用户 journal 或 macOS 配置目录的 `mihomo.log`，输出前按第 3 节要求脱敏。
+- `pctl logs` 跨轮转文件读取最后 100 行，展示时过滤常见凭据，域名和 IP 仍可能可见。运行配置固定为 `log-level: error`。旧版 Linux 的 journal 记录不迁移。
+
+启停和重启成功后统一显示 `status`，订阅格式为 `编号-主机名`。终端中 `running`、`on` 显示绿色，`stopped`、`off` 显示红色。耗时操作超过 500 毫秒后在终端标准错误流显示转圈提示，交互前清除。
 
 不安装开机启动项。Linux 不自动启用 lingering。关闭终端不会直接终止该单元，最后一个登录会话退出后的存续由系统用户管理器配置决定。缺少用户管理器、运行目录或端口被占用时报告原因。
 
 | 场景 | 行为 |
 | --- | --- |
-| 首次启动、切换到无历史选择的订阅、原节点已被移除 | 内核就绪后执行一次 `auto` |
-| 上次节点仍属于候选集 | 恢复该节点，不因暂时不可达而擅自切换 |
-| 启动时需要自动选择但全部超时 | 停止本次启动的实例，报告失败，保留已验证配置 |
+| 首次启动、切换到无历史选择的订阅、原节点已被移除 | 按 `auto` 的方式测速并保存延迟最低的可达节点。全部超时时，启动流程停止新实例，重载流程回滚原配置与选择 |
+| 上次节点仍属于候选集 | 直接恢复该节点，跳过测速 |
 | 手动 `auto` 全部超时或 `select` 取消 | 保留当前选择，前者返回失败，后者正常退出 |
 | 内核未运行时执行 `test`、`select` 或 `auto` | 提示先启动，不隐式启动 |
 
@@ -195,14 +204,14 @@ Linux 在 `$XDG_RUNTIME_DIR/systemd/user/` 创建临时单元 `pctl-mihomo.servi
 
 | 请求 | 契约 |
 | --- | --- |
-| `GET /proxies` | 读取主组、候选与当前选择，核对运行状态 |
+| `GET /proxies/{group}` | 读取主组当前选择，核对运行状态 |
 | `GET /proxies/{name}/delay` | 传入 `url` 和毫秒单位的 `timeout`，只测试指定节点 |
 | `PUT /proxies/{group}` | 请求体为 `{"name":"日本 01"}`，成功后回读主组，将实际选择返回给调用方 |
 | `PUT /configs` | 传入已验证配置的绝对路径，重载后检查实际节点 |
 
 `test`、`select` 和 `auto` 共用测速逻辑，每次调用重新测速。默认请求 `https://www.gstatic.com/generate_204`，每节点超时 5000 毫秒，最多并发 10 个。只接受有效的正延迟，升序排列，同延迟保留订阅顺序。失败节点置底且不可选，不缓存测速结果。
 
-`test` 只输出节点名称、延迟排名和失败状态，不发送切换请求，不修改已保存的选择。
+三个命令均按排名显示延迟、节点类型和节点名，星号标记当前节点。节点表和订阅表按终端显示宽度对齐，表头加粗。`test` 不发送切换请求，不修改已保存的选择。
 
 `select` 等待用户确认，`auto` 取第一名。两者只写主组，回读失败或本地保存失败时尝试恢复旧选择。代理不可用时不自动切换到 `DIRECT`。切换影响后续连接，不主动断开既有连接。
 
@@ -231,10 +240,10 @@ Linux 在 `$XDG_RUNTIME_DIR/systemd/user/` 创建临时单元 `pctl-mihomo.servi
 
 ### 安装和更新
 
-- **安装** 仓库根目录的 `install.sh` 检测 Linux x86_64 或 macOS arm64，下载并校验对应的 pctl 发布文件，安装到 `~/.local/bin/pctl`。脚本通过绝对路径调用 `"$HOME/.local/bin/pctl" core install`，将内核安装到 `~/.local/bin/mihomo`。安装无需 root，不启动服务。Linux 使用 `pctl-linux-amd64` 和 `mihomo-linux-amd64-v1-<tag>.gz`，macOS 使用 `pctl-darwin-arm64` 和 `mihomo-darwin-arm64-<tag>.gz`。
+- **安装** 仓库根目录的 `install.sh` 检测 Linux x86_64 或 macOS arm64，下载并校验对应的 pctl 发布文件，安装到 `~/.local/bin/pctl`。脚本调用校验通过的临时 pctl 二进制执行 `core install`，将内核安装到 `~/.local/bin/mihomo`。安装无需 root，不启动服务。Linux 使用 `pctl-linux-amd64` 和 `mihomo-linux-amd64-v1-<tag>.gz`，macOS 使用 `pctl-darwin-arm64` 和 `mihomo-darwin-arm64-<tag>.gz`。
 - **PATH** 安装脚本根据用户的登录 Shell 配置 Bash 的 `~/.bashrc` 或 Zsh 的 `${ZDOTDIR:-$HOME}/.zshrc`。若尚未配置，追加一段仅在 PATH 缺少 `$HOME/.local/bin` 时才加入该目录的设置。重复安装不重复写入。通过管道运行的脚本无法修改父 Shell 的环境，首次配置后提示用户重新打开终端或重新登录 SSH。
 - **版本查询** `pctl version` 和 `pctl core version` 分别读取本地 pctl 和 Mihomo 版本。`pctl core check` 比较本地内核与上游最新稳定版，不安装也不重启。
-- **程序更新** `pctl update` 仅更新 pctl 本身。`pctl core install` 安装最新稳定版 Mihomo，无需已有订阅。`pctl core update` 只更新内核。发布文件分别取自项目和 MetaCubeX/mihomo 的 GitHub Releases，校验发布方的 SHA-256，校验缺失或失败时停止。新内核需通过版本检查，有当前配置时再验证配置。仅更新运行中的内核时重启，启动失败则恢复旧二进制和旧运行状态。
+- **程序更新** `pctl update` 仅更新 pctl 本身。`pctl core install` 安装最新稳定版 Mihomo，无需已有订阅。`pctl core update` 只更新内核。两者先检查版本，本地版本相同或更高时跳过下载和重启。发布文件分别取自项目和 MetaCubeX/mihomo 的 GitHub Releases，校验发布方的 SHA-256，校验缺失或失败时停止。新内核需通过版本检查，有当前配置时再验证配置。仅更新运行中的内核时重启，启动失败则恢复旧二进制和旧运行状态。
 - **GeoIP** 仅在用户执行 `pctl geoip download` 或 `pctl geoip update` 时从 `https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb` 下载。校验数据库后替换文件，有当前订阅时重新生成并验证运行配置。仅在内核已运行且需要加载新库时重启。失败时恢复原数据库和配置，首次下载失败则继续无库运行。
 
 ## 7. 验收
@@ -267,6 +276,8 @@ Linux 在 `$XDG_RUNTIME_DIR/systemd/user/` 创建临时单元 `pctl-mihomo.servi
 | 终端 A 停在 `select`，终端 B 切换到另一份含同名节点的订阅，A 再确认 | B 能完成切换，A 提示重新选择，两个订阅的历史节点均不会被过期选择覆盖 |
 | 设置过滤、放宽、收窄、输入非法表达式或零匹配条件 | 候选随有效条件变化，未命中节点没有测速请求，错误不覆盖原状态 |
 | 主组含自动组，其他组跟随主组或拦截广告 | 只向主组写入具体节点，跟随和拦截仍生效，无周期测速 |
+| 首次启动、恢复历史节点、历史节点被移除 | 首次和移除后选延迟最低的可达节点，历史节点仍在时无测速请求 |
+| 持续写入超过 15 MiB 的日志 | 最多三个文件，每份不超过 5 MiB |
 | 模拟不同延迟、并列、超时和取消 | 手选排序和自动选择一致，超时不可选，取消不改变原选择 |
 | 代理端口不可用且 Shell 已启用代理 | 订阅请求仍直达测试服务器，空响应、错误 YAML、重载失败均可恢复 |
 | 反复启动、停止、内核崩溃、所有节点超时 | 新旧 SSH、RDP 连接及 Tailscale 仍可用，路由、DNS 和防火墙不变 |
@@ -274,7 +285,7 @@ Linux 在 `$XDG_RUNTIME_DIR/systemd/user/` 创建临时单元 `pctl-mihomo.servi
 | 手动下载 GeoIP 后检查运行配置 | 原规则恢复到原位置，无需刷新订阅，已选节点保持不变 |
 | 未添加订阅时安装内核，随后执行 `pctl core check` 和 `pctl update` | 安装无需运行配置，检查版本和更新 pctl 均不替换内核或启动服务 |
 | 更新内核或 GeoIP 时注入坏文件 | 原文件仍可使用，原本停止的实例不启动 |
-| 命令结束和服务器重启 | 无 pctl 常驻进程，运行时仅有一个受管 Mihomo，重启后不自启 |
+| 命令结束和服务器重启 | 运行时只有一个受管 Mihomo 和一个日志写入进程，停止后两者均退出，重启后不自启 |
 
 ## 8. Agent 维护成本评估
 

@@ -35,8 +35,8 @@ pub fn apply(
         validate(p, &data)?;
         let dir = p.dir.join("subscriptions");
         private_dir(&dir)?;
-        // 缓存即已验证的运行配置，离线启动和重新解析都不需要再转换一次格式。
-        changes.write(p.cache(id), Some(&data))?;
+        // 缓存保留缺库时暂时无法启用的分流规则。
+        changes.write(p.cache(id), Some(&config::cache(p, &profile)?))?;
         if active {
             changes.write(p.config(), Some(&data))?;
             if live {

@@ -1,7 +1,6 @@
 use crate::state::Paths;
 use anyhow::{Context, Result, ensure};
-use regex::Regex;
-use std::process::Command;
+use std::{env::current_exe, os::unix::process::CommandExt, process::Command};
 
 pub fn checked(cmd: &mut Command) -> Result<String> {
     let output = cmd
@@ -15,16 +14,26 @@ pub fn checked(cmd: &mut Command) -> Result<String> {
     );
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
-pub fn logs(p: &Paths) -> Result<String> {
-    let text = platform::read_logs(p)?;
-    let private =
-        Regex::new(r"(?i)(https?://|token[=:]|password[=:]|secret[=:]|authorization:|://).*")?;
-    Ok(text
-        .lines()
-        .map(|line| private.replace_all(line, "[redacted]").into_owned())
-        .collect::<Vec<_>>()
-        .join("\n"))
+
+// Keep Mihomo as the service manager's main PID. Its log reader exits on EOF.
+pub fn run_core(p: &Paths) -> Result<()> {
+    let (reader, writer) = std::io::pipe()?;
+    Command::new(current_exe()?)
+        .arg("log-sink")
+        .stdin(reader)
+        .spawn()
+        .context("cannot start the Mihomo log writer")?;
+    let error = Command::new(p.core())
+        .arg("-d")
+        .arg(&p.dir)
+        .arg("-f")
+        .arg(p.config())
+        .stdout(writer.try_clone()?)
+        .stderr(writer)
+        .exec();
+    Err(error).context("cannot start Mihomo")
 }
+
 pub use platform::{running, start, stop};
 
 #[cfg(target_os = "linux")]
@@ -60,10 +69,8 @@ mod platform {
         .join("systemd/user");
         fs::create_dir_all(&dir)?;
         let unit = format!(
-            "[Unit]\nDescription=pctl Mihomo\n[Service]\nType=exec\nUMask=0077\nUnsetEnvironment=http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY\nExecStart={} -d {} -f {}\nExecStopPost=-{} cleanup\n",
-            quote(&p.core()),
-            quote(&p.dir),
-            quote(&p.config()),
+            "[Unit]\nDescription=pctl Mihomo\n[Service]\nType=exec\nUMask=0077\nUnsetEnvironment=http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY\nExecStart={} run-core\nExecStopPost=-{} cleanup\n",
+            quote(&current_exe()?),
             quote(&p.bin.join("pctl"))
         );
         atomic(&dir.join(UNIT), unit.as_bytes())?;
@@ -76,18 +83,6 @@ mod platform {
             checked(systemctl().args(["stop", UNIT]))?;
         }
         Ok(())
-    }
-    pub fn read_logs(_: &Paths) -> Result<String> {
-        checked(Command::new("journalctl").args([
-            "--user",
-            "-u",
-            UNIT,
-            "-n",
-            "100",
-            "--no-pager",
-            "-o",
-            "cat",
-        ]))
     }
 }
 
@@ -116,20 +111,15 @@ mod platform {
     pub fn start(p: &Paths) -> Result<()> {
         stop()?;
         let file = p.dir.join("mihomo.plist");
-        let log = xml(&p.dir.join("mihomo.log"));
         let plist = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>Label</key><string>{LABEL}</string>
-<key>ProgramArguments</key><array><string>{}</string><string>-d</string><string>{}</string><string>-f</string><string>{}</string></array>
+<key>ProgramArguments</key><array><string>{}</string><string>run-core</string></array>
 <key>RunAtLoad</key><true/>
-<key>StandardOutPath</key><string>{log}</string>
-<key>StandardErrorPath</key><string>{log}</string>
 <key>Umask</key><integer>63</integer>
 </dict></plist>"#,
-            xml(&p.core()),
-            xml(&p.dir),
-            xml(&p.config())
+            xml(&current_exe()?)
         );
         atomic(&file, plist.as_bytes())?;
         checked(
@@ -154,12 +144,5 @@ mod platform {
             anyhow::bail!("timed out waiting for the previous Mihomo instance to exit");
         }
         Ok(())
-    }
-    pub fn read_logs(p: &Paths) -> Result<String> {
-        checked(
-            Command::new("tail")
-                .args(["-n", "100"])
-                .arg(p.dir.join("mihomo.log")),
-        )
     }
 }
