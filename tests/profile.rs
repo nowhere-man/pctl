@@ -7,6 +7,16 @@ use std::{
 };
 use tempfile::tempdir;
 
+const MIXED: &str = r#"
+proxies:
+  - {name: JP-01, type: http, server: localhost, port: 3211}
+  - {name: US-01, type: trojan, server: localhost, port: 3212}
+proxy-groups:
+  - {name: Main, type: select, proxies: [JP-01, US-01]}
+rules:
+  - MATCH,Main
+"#;
+
 const GOOD: &str = r#"
 mixed-port: 9999
 tun:
@@ -51,6 +61,7 @@ fn subscription_isolation_and_rollback() {
             &GOOD.replace("Main", "Second"),
             "<html>bad</html>",
             GOOD,
+            MIXED,
         ] {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buf = [0; 4096];
@@ -91,7 +102,7 @@ fn subscription_isolation_and_rollback() {
         assert!(!text.contains("placeholder") && !err.contains("placeholder"));
         text
     };
-    run(&["filter", "set", "jp|台湾"], true);
+    run(&["filter", "set", "name=jp|台湾"], true);
     run(&["sub", "add"], true);
     let config = || fs::read_to_string(dir.join("mihomo.yaml")).unwrap();
     let original = config();
@@ -106,10 +117,17 @@ fn subscription_isolation_and_rollback() {
     assert!(config().contains("MATCH,Second"));
     let stable = config();
     run(&["sub", "update"], false);
-    run(&["filter", "set", "NO-MATCH"], false);
+    run(&["filter", "set", "name=NO-MATCH"], false);
     run(&["filter", "set", "["], false);
     assert_eq!(config(), stable);
-    assert_eq!(run(&["filter", "show"], true).trim(), "jp|台湾");
+    assert_eq!(run(&["filter", "show"], true).trim(), "name=jp|台湾");
+    run(&["filter", "set", "jp|台湾"], false);
+    run(&["filter", "set", "type!=http"], true);
+    let mixed = config();
+    assert!(
+        mixed.contains("US-01") && !mixed.contains("JP-01"),
+        "{mixed}"
+    );
     run(&["sub", "remove", "1"], true);
     assert!(!dir.join("subscriptions/1.yaml").exists());
     assert!(run(&["sub", "list"], true).contains("* 2"));

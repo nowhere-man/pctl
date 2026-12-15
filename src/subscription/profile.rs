@@ -1,5 +1,5 @@
+use crate::node::Filter;
 use anyhow::{Context, Result, ensure};
-use regex::Regex;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_yaml_ng::{Mapping, Value};
 use std::collections::HashSet;
@@ -19,6 +19,8 @@ const BUILTIN: [&str; 6] = [
 #[derive(Debug, Clone)]
 pub struct Proxy {
     pub name: String,
+    /// 节点类型，用于 `type=` 过滤；不参与渲染。
+    pub kind: String,
     pub yaml: String,
 }
 
@@ -129,7 +131,7 @@ impl Profile {
             .collect()
     }
 
-    pub fn filtered(mut self, filter: &Regex) -> Result<Self> {
+    pub fn filtered(mut self, filter: &Filter) -> Result<Self> {
         let mut known: HashSet<String> = BUILTIN.iter().map(|s| s.to_string()).collect();
         let mut nodes = HashSet::new();
         for proxy in &self.proxies {
@@ -137,7 +139,7 @@ impl Profile {
                 valid_name(&proxy.name) && known.insert(proxy.name.clone()),
                 "invalid or duplicate node name"
             );
-            if filter.is_match(&proxy.name) {
+            if filter.matches(&proxy.name, &proxy.kind) {
                 nodes.insert(proxy.name.clone());
             }
         }
@@ -298,9 +300,10 @@ fn proxy_blocks(doc: &str) -> Option<Vec<Proxy>> {
         let parsed = items
             .into_iter()
             .map(|yaml| {
-                let name = item_name(&yaml)?;
+                let (name, kind) = item_header(&yaml)?;
                 Some(Proxy {
                     name,
+                    kind,
                     yaml: yaml.trim_end().to_owned(),
                 })
             })
@@ -316,25 +319,26 @@ fn proxy_blocks(doc: &str) -> Option<Vec<Proxy>> {
         .iter()
         .map(|value| {
             let name = value.get("name")?.as_str()?.to_owned();
+            let kind = value
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             let yaml = serde_yaml_ng::to_string(value).ok()?;
             Some(Proxy {
                 name,
+                kind: kind.to_owned(),
                 yaml: format!("- {}", yaml.trim_end().replace('\n', "\n  ")),
             })
         })
         .collect()
 }
 
-fn item_name(yaml: &str) -> Option<String> {
+fn item_header(yaml: &str) -> Option<(String, String)> {
     let value: Value = serde_yaml_ng::from_str(yaml).ok()?;
-    Some(
-        value
-            .as_sequence()?
-            .first()?
-            .get("name")?
-            .as_str()?
-            .to_owned(),
-    )
+    let item = value.as_sequence()?.first()?;
+    let name = item.get("name")?.as_str()?.to_owned();
+    let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
+    Some((name, kind.to_owned()))
 }
 
 /// 原文按条目切分；`proxies` 为单行写法或缺失时返回 None。
@@ -369,13 +373,8 @@ fn raw_items(doc: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use regex::RegexBuilder;
-
-    fn filter(pattern: &str) -> Regex {
-        RegexBuilder::new(pattern)
-            .case_insensitive(true)
-            .build()
-            .unwrap()
+    fn filter(expr: &str) -> Filter {
+        Filter::parse(expr).unwrap()
     }
 
     fn profile(doc: &str) -> Profile {
@@ -428,7 +427,7 @@ rules:
   - MATCH,Main
 "
         );
-        let p = profile(&doc).filtered(&filter("JP")).unwrap();
+        let p = profile(&doc).filtered(&filter("name=JP")).unwrap();
         assert_eq!(p.rules[0], "DOMAIN,github.com,Main");
     }
 
@@ -470,7 +469,7 @@ rules:
   - MATCH,Main
 "
         );
-        let p = profile(&doc).filtered(&filter("JP")).unwrap();
+        let p = profile(&doc).filtered(&filter("name=JP")).unwrap();
         assert_eq!(p.groups.len(), 1);
         assert_eq!(p.rules[0], "DOMAIN,netflix.com,Main");
     }
@@ -545,7 +544,7 @@ rules: ['MATCH,Main']
 rules: ['MATCH,Main']
 "
         );
-        let error = profile(&doc).filtered(&filter("NOPE")).unwrap_err();
+        let error = profile(&doc).filtered(&filter("name=NOPE")).unwrap_err();
         assert!(error.to_string().contains("no matching node"));
     }
 }

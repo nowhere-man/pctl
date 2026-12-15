@@ -107,10 +107,10 @@ pub fn run(cmd: Command) -> Result<()> {
         }
         Command::Filter(action) => {
             s.filter = match action {
-                Filter::Set { regex } => regex,
+                Filter::Set { expression } => expression,
                 _ => String::new(),
             };
-            node::filter(&s.filter)?;
+            node::Filter::parse(&s.filter)?;
             if let Some(id) = s.active_id {
                 refresh(&p, s, id, true)
             } else {
@@ -188,7 +188,7 @@ fn refresh(p: &Paths, mut s: State, id: u64, force: bool) -> Result<()> {
     let sub = &mut s.subscriptions[idx];
     let profile = if force || sub.applied_filter != s.filter || !p.cache(id).exists() {
         let data = subscription::fetch(&sub.url)?;
-        let profile = Profile::parse(&data)?.filtered(&node::filter(&s.filter)?)?;
+        let profile = Profile::parse(&data)?.filtered(&node::Filter::parse(&s.filter)?)?;
         sub.applied_filter = s.filter.clone();
         profile
     } else {

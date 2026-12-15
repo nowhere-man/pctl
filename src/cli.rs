@@ -30,7 +30,7 @@ pub enum Command {
     /// Manage subscriptions
     #[command(subcommand)]
     Sub(Sub),
-    /// Manage the node name filter
+    /// Manage the node filter
     #[command(subcommand)]
     Filter(Filter),
     /// List nodes by latency without switching
@@ -74,8 +74,8 @@ pub enum Sub {
 pub enum Filter {
     /// Show the filter
     Show,
-    /// Set a case-insensitive name regex
-    Set { regex: String },
+    /// Set the filter, e.g. 'name=JP|KR && type!=http'
+    Set { expression: String },
     /// Clear the filter
     Clear,
 }

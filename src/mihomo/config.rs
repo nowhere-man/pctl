@@ -80,7 +80,7 @@ rules:
         let dir = tempfile::tempdir().unwrap();
         let profile = Profile::parse(doc.as_bytes())
             .unwrap()
-            .filtered(&crate::node::filter("").unwrap())
+            .filtered(&crate::node::Filter::parse("").unwrap())
             .unwrap();
         let text = String::from_utf8(render(&paths(dir.path()), &profile).unwrap()).unwrap();
         assert!(text.contains("password: 1e5"));

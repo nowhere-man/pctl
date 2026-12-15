@@ -47,10 +47,16 @@ pctl off    # clear the proxy variables in this terminal
 ## Node filter
 
 ```sh
-pctl filter set 'KR|JP|TW|台湾|日本|韩国'  # set or replace the name filter
-pctl filter show                          # show the current filter
-pctl filter clear                         # clear the filter
+pctl filter set 'name=KR|JP|TW'             # keep nodes whose name matches
+pctl filter set 'type!=http|socks5'         # drop http and socks5 nodes
+pctl filter set 'name=JP|KR && type!=http'  # combine clauses
+pctl filter show                            # show the current filter
+pctl filter clear                           # clear the filter
 ```
+
+Clauses are joined with `&&` and must all match. Each clause is `name` or
+`type` followed by `=`, `==` or `!=`, and a case-insensitive regex. `|` is
+regex alternation, so it never acts as a boolean operator.
 
 ## Latency and node selection
 
@@ -95,8 +101,8 @@ pctl
 │   ├── use [number]      Switch the active subscription
 │   ├── update [number]   Refresh the active or numbered subscription
 │   └── remove <number>   Remove the numbered subscription
-├── filter                Node name filter
-│   ├── set <regex>       Set the node name regex
+├── filter                Node filter
+│   ├── set <expression>  Set the filter expression
 │   ├── show              Show the current filter
 │   └── clear             Clear the filter
 ├── test                  List nodes by latency
