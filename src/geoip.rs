@@ -15,7 +15,9 @@ pub fn fetch() -> Result<Vec<u8>> {
         .text()?;
     let data = download::get(
         URL,
-        hash.split_whitespace().next().context("缺少数据库摘要")?,
+        hash.split_whitespace()
+            .next()
+            .context("database checksum is missing")?,
     )?;
     maxminddb::Reader::from_source(&data[..])?;
     Ok(data)

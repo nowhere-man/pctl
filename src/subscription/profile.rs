@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_yaml_ng::{Mapping, Value};
 use std::collections::HashSet;
 
-const FORMAT: &str = "需要包含 proxies、proxy-groups、rules 的 Clash/Mihomo YAML 订阅";
+const FORMAT: &str =
+    "expected a Clash/Mihomo YAML subscription with proxies, proxy-groups and rules";
 const BUILTIN: [&str; 6] = [
     "DIRECT",
     "REJECT",
@@ -62,15 +63,15 @@ impl Profile {
         let (kind, target) = rules
             .last()
             .and_then(|v| v.split_once(','))
-            .context("缺少 MATCH 规则")?;
+            .context("the last rule must be MATCH")?;
         ensure!(
             kind.trim().eq_ignore_ascii_case("MATCH"),
-            "最后一条规则必须是 MATCH"
+            "the last rule must be MATCH"
         );
         let main = target.trim().to_owned();
         ensure!(
             groups.iter().any(|g| g.name == main && g.kind == "select"),
-            "MATCH 必须指定一个 select 主策略组"
+            "MATCH must point at a select group"
         );
         let profile = Self {
             proxies,
@@ -87,7 +88,7 @@ impl Profile {
         self.groups
             .iter()
             .find(|g| g.name == self.main)
-            .context("主策略组已被移除")
+            .context("the main group was removed")
     }
 
     pub fn providers(&self) -> Option<&Value> {
@@ -104,7 +105,7 @@ impl Profile {
                 self.providers
                     .as_ref()
                     .is_some_and(|p| p.get(name).is_some()),
-                "规则引用了缺失的 rule-providers：{name}"
+                "rule-provider {name} is missing"
             );
         }
         Ok(())
@@ -134,7 +135,7 @@ impl Profile {
         for proxy in &self.proxies {
             ensure!(
                 valid_name(&proxy.name) && known.insert(proxy.name.clone()),
-                "节点名称无效或重复"
+                "invalid or duplicate node name"
             );
             if filter.is_match(&proxy.name) {
                 nodes.insert(proxy.name.clone());
@@ -144,22 +145,22 @@ impl Profile {
         for g in &self.groups {
             ensure!(
                 valid_name(&g.name) && known.insert(g.name.clone()),
-                "策略组名称无效或重复"
+                "invalid or duplicate group name"
             );
         }
         for g in &self.groups {
-            ensure!(!g.flag("use"), "不支持 proxy-providers 策略组");
+            ensure!(!g.flag("use"), "proxy-providers are not supported");
             ensure!(
                 matches!(
                     g.kind.as_str(),
                     "select" | "url-test" | "fallback" | "load-balance"
                 ),
-                "不支持的策略组类型 {}",
+                "unsupported group type {}",
                 g.kind
             );
             ensure!(
                 g.proxies.iter().all(|p| known.contains(p)),
-                "策略组 {} 引用未知节点",
+                "group {} references an unknown node",
                 g.name
             );
         }
@@ -171,7 +172,7 @@ impl Profile {
                 members.push(name);
             }
         }
-        ensure!(!members.is_empty(), "主策略组没有匹配节点，请检查 filter");
+        ensure!(!members.is_empty(), "the main group has no matching node");
 
         // 自动测速组会与 pctl 的选择互相覆盖，一律移除。
         self.groups.retain(|g| g.kind == "select");
@@ -179,7 +180,7 @@ impl Profile {
             .groups
             .iter()
             .position(|g| g.name == main)
-            .context("MATCH 必须指定一个 select 主策略组")?;
+            .context("MATCH must point at a select group")?;
         self.groups[index].proxies = members;
 
         // 其他组只保留仍然存在的成员。变空的组整体移除，引用它的规则改指主组。
@@ -495,7 +496,7 @@ rules:
             Profile::parse(broken.as_bytes())
                 .unwrap_err()
                 .to_string()
-                .contains("rule-providers")
+                .contains("rule-provider")
         );
     }
 
@@ -545,6 +546,6 @@ rules: ['MATCH,Main']
 "
         );
         let error = profile(&doc).filtered(&filter("NOPE")).unwrap_err();
-        assert!(error.to_string().contains("没有匹配节点"));
+        assert!(error.to_string().contains("no matching node"));
     }
 }

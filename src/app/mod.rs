@@ -19,7 +19,9 @@ pub fn run(cmd: Command) -> Result<()> {
             println!("pctl v{}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        Command::On | Command::Off => bail!("请先加载 pctl Shell 函数，重新打开 Bash 或 Zsh 终端"),
+        Command::On | Command::Off => {
+            bail!("load the pctl shell function first, then reopen your Bash or Zsh terminal")
+        }
         _ => {}
     }
     let p = Paths::new()?;
@@ -43,7 +45,7 @@ pub fn run(cmd: Command) -> Result<()> {
             let _lock = p.lock()?;
             let mut state = p.load()?;
             let id = state.next_id.max(1);
-            state.next_id = id.checked_add(1).context("编号超出范围")?;
+            state.next_id = id.checked_add(1).context("subscription id overflow")?;
             if state.subscriptions.is_empty() {
                 state.active_id = Some(id);
             }
@@ -58,13 +60,16 @@ pub fn run(cmd: Command) -> Result<()> {
         Command::Sub(Sub::Use { number: None }) => {
             let before = p.load()?;
             let rows = list(&before);
-            ensure!(!rows.is_empty(), "请先执行 pctl sub add");
-            let Some(index) = cli::choose("选择订阅", &rows)? else {
+            ensure!(!rows.is_empty(), "run pctl sub add first");
+            let Some(index) = cli::choose("Select a subscription", &rows)? else {
                 return Ok(());
             };
             let _lock = p.lock()?;
             let state = p.load()?;
-            ensure!(state == before, "订阅已变更，请重新选择");
+            ensure!(
+                state == before,
+                "subscriptions changed, please choose again"
+            );
             return switch(&p, state, before.subscriptions[index].id);
         }
         Command::Select | Command::Auto | Command::Test => return nodes(&p, cmd),
@@ -84,13 +89,15 @@ pub fn run(cmd: Command) -> Result<()> {
                 println!("{item}");
             }
             if s.subscriptions.is_empty() {
-                println!("尚未添加订阅");
+                println!("No subscriptions yet");
             }
             Ok(())
         }
         Command::Sub(Sub::Use { number: Some(id) }) => switch(&p, s, id),
         Command::Sub(Sub::Update { number }) => {
-            let id = number.or(s.active_id).context("请先选择订阅")?;
+            let id = number
+                .or(s.active_id)
+                .context("choose a subscription first")?;
             refresh(&p, s, id, true)
         }
         Command::Sub(Sub::Remove { number }) => activate::remove(&p, s, number),
@@ -112,7 +119,7 @@ pub fn run(cmd: Command) -> Result<()> {
         }
         Command::Geoip(action) => {
             if matches!(action, Geoip::Download) && geoip::available(&p.db()) {
-                println!("GeoIP 已安装");
+                println!("GeoIP database is ready");
                 return Ok(());
             }
             let data = geoip::fetch()?;
@@ -121,7 +128,7 @@ pub fn run(cmd: Command) -> Result<()> {
             } else {
                 atomic(&p.db(), &data)?;
             }
-            println!("GeoIP 已安装");
+            println!("GeoIP database is ready");
             Ok(())
         }
         Command::Core(op) => {
@@ -138,10 +145,11 @@ pub fn run(cmd: Command) -> Result<()> {
                 });
                 if result.is_err() && live {
                     lifecycle::stop(&p)?;
-                    lifecycle::start(&p, &mut p.load()?).context("旧内核重启失败")?;
+                    lifecycle::start(&p, &mut p.load()?)
+                        .context("failed to restart the previous core")?;
                 }
                 result?;
-                println!("Mihomo 已安装");
+                println!("Mihomo installed");
             }
             Ok(())
         }
@@ -188,11 +196,13 @@ fn refresh(p: &Paths, mut s: State, id: u64, force: bool) -> Result<()> {
     };
     let count = profile.main_group()?.proxies.len();
     activate::apply(p, s, id, profile, None)?;
-    println!("订阅 {id} · {count} 个候选节点");
+    println!("Subscription {id}: {count} candidate nodes");
     Ok(())
 }
 fn cached(p: &Paths, id: u64) -> Result<Profile> {
-    Profile::parse(&fs::read(p.cache(id)).context("读取缓存失败，请更新订阅")?)
+    Profile::parse(
+        &fs::read(p.cache(id)).context("cannot read the cached config, run pctl sub update")?,
+    )
 }
 fn validate(p: &Paths, bytes: &[u8]) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(&p.dir)?;
@@ -210,7 +220,7 @@ fn restore_node(s: &mut State, profile: &Profile, c: &Controller) -> Result<()> 
         node::rank(&group.proxies, |n| c.delay(n))
             .into_iter()
             .find(|(_, v)| v.is_some())
-            .context("没有可用节点")?
+            .context("no reachable node")?
             .0
             .to_owned()
     };
@@ -226,7 +236,7 @@ fn nodes(p: &Paths, cmd: Command) -> Result<()> {
     let profile = Profile::parse(&data)?;
     let group = profile.main_group()?;
     let c = Controller::new(p)?;
-    ensure!(process::running() && c.ready(), "请先运行 pctl start");
+    ensure!(process::running() && c.ready(), "run pctl start first");
     let old = c.current(&group.name)?;
     let ranked = node::rank(&group.proxies, |n| c.delay(n));
     let mut available = vec![];
@@ -235,7 +245,7 @@ fn nodes(p: &Paths, cmd: Command) -> Result<()> {
         let mark = if name == old { "*" } else { " " };
         let label = match delay {
             Some(ms) => format!("{mark} {ms:>5} ms  {name}"),
-            None => format!("{mark}    超时    {name}"),
+            None => format!("{mark}   timeout   {name}"),
         };
         if matches!(cmd, Command::Test) || delay.is_none() {
             println!("{label}");
@@ -248,9 +258,12 @@ fn nodes(p: &Paths, cmd: Command) -> Result<()> {
     if matches!(cmd, Command::Test) {
         return Ok(());
     }
-    ensure!(!available.is_empty(), "没有可用节点，保留当前选择");
+    ensure!(
+        !available.is_empty(),
+        "no reachable node, the current selection is unchanged"
+    );
     let idx = if matches!(cmd, Command::Select) {
-        let Some(idx) = cli::choose("选择节点", &choices)? else {
+        let Some(idx) = cli::choose("Select a node", &choices)? else {
             return Ok(());
         };
         idx
@@ -260,7 +273,7 @@ fn nodes(p: &Paths, cmd: Command) -> Result<()> {
     let _lock = p.lock()?;
     ensure!(
         p.load()? == s && fs::read(p.cache(id))? == data && c.current(&group.name)? == old,
-        "订阅或节点已变更，请重新选择"
+        "subscription or node changed, please choose again"
     );
     let index = s.index(id)?;
     s.subscriptions[index].selected = Some(available[idx].into());
@@ -268,9 +281,10 @@ fn nodes(p: &Paths, cmd: Command) -> Result<()> {
         .select(&group.name, available[idx])
         .and_then(|_| p.save(&s))
     {
-        c.select(&group.name, &old).context("恢复旧节点失败")?;
+        c.select(&group.name, &old)
+            .context("failed to restore the previous node")?;
         return Err(err);
     }
-    println!("已选择 {}", choices[idx]);
+    println!("Selected {}", choices[idx]);
     Ok(())
 }

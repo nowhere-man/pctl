@@ -6,13 +6,13 @@ pub fn host(url: &str) -> String {
     Url::parse(url)
         .ok()
         .and_then(|u| u.host_str().map(String::from))
-        .unwrap_or_else(|| "未知".into())
+        .unwrap_or_else(|| "unknown".into())
 }
 pub fn fetch(url: &str) -> Result<Vec<u8>> {
-    let parsed = Url::parse(url).context("订阅 URL 无效")?;
+    let parsed = Url::parse(url).context("invalid subscription URL")?;
     ensure!(
         matches!(parsed.scheme(), "https" | "http") && parsed.has_host(),
-        "请输入 HTTP 或 HTTPS 订阅 URL"
+        "the subscription URL must use HTTP or HTTPS"
     );
     let client = Client::builder()
         .no_proxy()
@@ -24,13 +24,16 @@ pub fn fetch(url: &str) -> Result<Vec<u8>> {
         .send()
         .and_then(|r| r.error_for_status())
         .map_err(|e| e.without_url())
-        .context("订阅直连下载失败")?;
+        .context("subscription download failed")?;
     let mut body = vec![];
     let limit = 16 * 1024 * 1024;
     response
         .take(limit + 1)
         .read_to_end(&mut body)
-        .context("读取订阅失败")?;
-    ensure!(body.len() <= limit as usize, "订阅超过 16 MiB");
+        .context("cannot read the subscription")?;
+    ensure!(
+        body.len() <= limit as usize,
+        "the subscription exceeds 16 MiB"
+    );
     Ok(body)
 }

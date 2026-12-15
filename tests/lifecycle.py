@@ -132,7 +132,7 @@ rules: ['MATCH,Main']
 
     run("start")
     assert writes == ["日本 01"] and "日本 01" in state.read_text()
-    assert "系统代理  pctl" in run("status")
+    assert "System proxy  pctl" in run("status")
     report = run("test")
     assert report.index("日本 01") < report.index("slow") and len(writes) == 1
     run("auto")
@@ -140,6 +140,6 @@ rules: ['MATCH,Main']
     run("restart")
     assert writes == ["日本 01"] * 3
     run("stop")
-    assert "系统代理  关闭" in run("status")
+    assert "System proxy  off" in run("status")
     (root / "events").write_text("quit\n")
     print("Isolated start, fastest node, read-only ranking, restart and stop OK")

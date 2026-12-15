@@ -15,25 +15,29 @@ use std::{
 pub fn status(p: &Paths, s: &State) -> Result<()> {
     let live = process::running();
     println!(
-        "Mihomo  {}\n系统代理  {}\n代理地址  127.0.0.1:7890",
-        if live { "运行中" } else { "停止" },
-        desktop::status(p).unwrap_or("不可访问")
+        "Mihomo  {}\nSystem proxy  {}\nProxy address  127.0.0.1:7890",
+        if live { "running" } else { "stopped" },
+        desktop::status(p).unwrap_or("unavailable")
     );
     if let Ok(sub) = s.current() {
-        println!("订阅  {}  {}", sub.id, crate::subscription::host(&sub.url));
+        println!(
+            "Subscription  {}  {}",
+            sub.id,
+            crate::subscription::host(&sub.url)
+        );
         if live {
             let profile = super::cached(p, sub.id)?;
             let group = profile.main_group()?;
             println!(
-                "主策略组  {}\n节点  {}",
+                "Main group  {}\nNode  {}",
                 group.name,
                 Controller::new(p)?.current(&group.name)?
             );
         } else {
-            println!("节点  未生效");
+            println!("Node  not active");
         }
     } else {
-        println!("未选择订阅");
+        println!("No subscription selected");
     }
     Ok(())
 }
@@ -43,19 +47,20 @@ pub fn start(p: &Paths, s: &mut State) -> Result<()> {
     let profile = super::cached(p, sub.id)?;
     let client = Controller::new(p)?;
     if process::running() {
-        ensure!(client.ready(), "Mihomo 控制接口未就绪");
+        ensure!(client.ready(), "the Mihomo controller is not ready");
     } else {
         let config = config::render(p, &profile)?;
         super::validate(p, &config)?;
         atomic(&p.config(), &config)?;
         start_core(p)?;
         if let Err(error) = restore_node(s, &profile, &client).and_then(|_| p.save(s)) {
-            stop(p).context("启动失败，无法清理实例")?;
+            stop(p).context("start failed and the instance could not be cleaned up")?;
             return Err(error);
         }
     }
-    desktop::enable(p).context("Mihomo 已运行，系统代理设置失败，可用 pctl on 启用终端代理")?;
-    println!("Mihomo 已启动，系统代理已开启");
+    desktop::enable(p)
+        .context("Mihomo is running but the system proxy could not be set, try pctl on")?;
+    println!("Mihomo started, system proxy enabled");
     Ok(())
 }
 
@@ -63,7 +68,7 @@ pub fn start_core(p: &Paths) -> Result<()> {
     let addr = SocketAddr::from(([127, 0, 0, 1], 7890));
     ensure!(
         TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err(),
-        "本机 7890 端口已被占用"
+        "port 7890 is already in use on this host"
     );
     if p.socket.exists() {
         fs::remove_file(&p.socket)?;
@@ -77,13 +82,14 @@ pub fn start_core(p: &Paths) -> Result<()> {
         thread::sleep(Duration::from_millis(100));
     }
     process::stop()?;
-    bail!("内核未就绪，请运行 pctl logs")
+    bail!("the core did not become ready, run pctl logs")
 }
 
 pub fn stop(p: &Paths) -> Result<()> {
     let desktop = desktop::disable(p);
     process::stop()?;
-    desktop.context("内核已停止，无法关闭系统代理，请重试 pctl stop")?;
-    println!("Mihomo 已停止");
+    desktop
+        .context("the core stopped but the system proxy could not be disabled, retry pctl stop")?;
+    println!("Mihomo stopped");
     Ok(())
 }

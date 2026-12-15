@@ -6,12 +6,12 @@ install_pctl() (
     case "$(uname -s)-$(uname -m)" in
         Linux-x86_64) platform=linux-amd64 ;;
         Darwin-arm64) platform=darwin-arm64 ;;
-        *) echo "仅支持 Linux amd64 和 macOS arm64" >&2; exit 1 ;;
+        *) echo "only Linux amd64 and macOS arm64 are supported" >&2; exit 1 ;;
     esac
     bin="$HOME/.local/bin"
     mkdir -p "$bin" "$HOME/.config/pctl"
     if [ -d "$bin/pctl" ] || [ -d "$bin/mihomo" ]; then
-        echo "安装路径已被目录占用" >&2
+        echo "the install path is occupied by a directory" >&2
         exit 1
     fi
     tmp=$(mktemp -d "$bin/.pctl.XXXXXXXX")
@@ -27,7 +27,7 @@ install_pctl() (
         hash=$(shasum -a 256 "$tmp/$asset")
     fi
     if [ -z "$expected" ] || [ "$expected" != "${hash%% *}" ]; then
-        echo "pctl SHA-256 校验失败" >&2
+        echo "pctl SHA-256 checksum mismatch" >&2
         exit 1
     fi
     chmod 755 "$tmp/$asset"
@@ -59,6 +59,6 @@ SHELL_INIT
     if ! grep -Fqx "$line" "$rc" 2>/dev/null; then
         printf '\n%s\n' "$line" >> "$rc"
     fi
-    printf '安装完成。请重新打开终端，再执行 pctl sub add 和 pctl start。\n'
+    printf 'Installed. Reopen your terminal, then run pctl sub add and pctl start.\n'
 )
 install_pctl

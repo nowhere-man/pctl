@@ -49,7 +49,7 @@ pub fn latest(repo: &str) -> Result<Release> {
                     && s.bytes()
                         .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
             })
-            .context("无法确认最新发布版本")?;
+            .context("cannot determine the latest release")?;
         let html = http
             .get(format!("{base}/expanded_assets/{tag}"))
             .send()?
@@ -58,7 +58,10 @@ pub fn latest(repo: &str) -> Result<Release> {
         return release_from_html(repo, tag, &html);
     }
     let release: Release = response.error_for_status()?.json()?;
-    ensure!(release.tag_name.starts_with('v'), "上游版本格式无效");
+    ensure!(
+        release.tag_name.starts_with('v'),
+        "unexpected upstream release tag"
+    );
     Ok(release)
 }
 // GitHub's public release page also publishes a digest next to each download.
@@ -90,12 +93,12 @@ impl Release {
             .assets
             .iter()
             .find(|a| a.name == name)
-            .with_context(|| format!("发布中缺少 {name}"))?;
+            .with_context(|| format!("release asset {name} is missing"))?;
         let digest = asset
             .digest
             .as_deref()
             .and_then(|d| d.strip_prefix("sha256:"))
-            .context("发布文件缺少 SHA-256")?;
+            .context("release asset has no SHA-256 digest")?;
         get(&asset.browser_download_url, digest)
     }
 }
@@ -109,7 +112,7 @@ pub fn get(url: &str, expected: &str) -> Result<Vec<u8>> {
         .read_to_end(&mut data)?;
     ensure!(
         format!("{:x}", Sha256::digest(&data)) == expected,
-        "SHA-256 校验失败"
+        "SHA-256 checksum mismatch"
     );
     Ok(data)
 }
@@ -128,7 +131,7 @@ pub fn replace(
     new: tempfile::TempPath,
     check: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    let dir = tempfile::tempdir_in(path.parent().context("无效的二进制路径")?)?;
+    let dir = tempfile::tempdir_in(path.parent().context("invalid binary path")?)?;
     let old = dir.path().join("old");
     if path.exists() {
         fs::hard_link(path, &old)?;

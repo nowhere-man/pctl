@@ -7,8 +7,8 @@ use std::io::{IsTerminal, Read};
 #[command(
     name = "pctl",
     version,
-    about = "管理 Mihomo、订阅和节点",
-    after_help = "终端代理：pctl on / pctl off（由安装脚本注册 Shell 函数）"
+    about = "Manage Mihomo, subscriptions and nodes",
+    after_help = "Terminal proxy: pctl on / pctl off (provided by the install script)"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -17,37 +17,37 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// 启动 Mihomo 和系统代理
+    /// Start Mihomo and enable the system proxy
     Start,
-    /// 关闭系统代理并停止 Mihomo
+    /// Disable the system proxy and stop Mihomo
     Stop,
-    /// 重启 Mihomo
+    /// Restart Mihomo
     Restart,
-    /// 查看运行状态
+    /// Show runtime status
     Status,
-    /// 查看最近的内核日志
+    /// Show the latest core logs
     Logs,
-    /// 管理订阅
+    /// Manage subscriptions
     #[command(subcommand)]
     Sub(Sub),
-    /// 管理节点名称过滤条件
+    /// Manage the node name filter
     #[command(subcommand)]
     Filter(Filter),
-    /// 按延迟排序，不切换节点
+    /// List nodes by latency without switching
     Test,
-    /// 测速后手动选择
+    /// Measure latency, then pick a node
     Select,
-    /// 测速并切换到最快节点
+    /// Measure latency and switch to the fastest node
     Auto,
-    /// 管理 Mihomo 内核
+    /// Manage the Mihomo core
     #[command(subcommand)]
     Core(Core),
-    /// 管理可选 GeoIP 数据库
+    /// Manage the optional GeoIP database
     #[command(subcommand)]
     Geoip(Geoip),
-    /// 查看 pctl 版本
+    /// Show the pctl version
     Version,
-    /// 更新 pctl
+    /// Update pctl
     Update,
     #[command(hide = true)]
     On,
@@ -59,59 +59,62 @@ pub enum Command {
 
 #[derive(Subcommand)]
 pub enum Sub {
-    /// 输入订阅 URL
+    /// Add a subscription from a URL
     Add,
-    /// 列出所有订阅
+    /// List subscriptions
     List,
-    /// 交互选择或按编号切换
+    /// Switch the active subscription
     Use { number: Option<u64> },
-    /// 直连更新指定订阅，默认更新当前订阅
+    /// Directly refresh a subscription (default: the active one)
     Update { number: Option<u64> },
-    /// 删除指定订阅
+    /// Remove a subscription
     Remove { number: u64 },
 }
 #[derive(Subcommand)]
 pub enum Filter {
-    /// 查看过滤条件
+    /// Show the filter
     Show,
-    /// 设置忽略大小写的名称正则
+    /// Set a case-insensitive name regex
     Set { regex: String },
-    /// 清除过滤条件
+    /// Clear the filter
     Clear,
 }
 #[derive(Subcommand)]
 pub enum Core {
-    /// 查看内核版本
+    /// Show the core version
     Version,
-    /// 检查更新
+    /// Check for a newer core
     Check,
-    /// 安装最新稳定版
+    /// Install the latest stable core
     Install,
-    /// 更新内核
+    /// Update the core
     Update,
 }
 #[derive(Subcommand)]
 pub enum Geoip {
-    /// 首次下载
+    /// Download the database
     Download,
-    /// 更新数据库
+    /// Update the database
     Update,
 }
 
 pub fn input_url() -> Result<String> {
     let mut input = String::new();
     if std::io::stdin().is_terminal() {
-        input = Password::new().with_prompt("订阅 URL").interact()?;
+        input = Password::new().with_prompt("Subscription URL").interact()?;
     } else {
         std::io::stdin().take(8193).read_to_string(&mut input)?;
     }
-    ensure!(input.len() <= 8192, "订阅地址过长");
+    ensure!(input.len() <= 8192, "subscription URL is too long");
     Ok(input.trim().to_owned())
 }
 
 pub fn choose(prompt: &str, items: &[String]) -> Result<Option<usize>> {
-    ensure!(!items.is_empty(), "没有可选项");
-    ensure!(std::io::stdin().is_terminal(), "请在交互式终端中选择");
+    ensure!(!items.is_empty(), "nothing to choose from");
+    ensure!(
+        std::io::stdin().is_terminal(),
+        "this command needs an interactive terminal"
+    );
     Ok(Select::new()
         .with_prompt(prompt)
         .items(items)

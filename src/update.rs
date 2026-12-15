@@ -5,7 +5,7 @@ use std::process::Command;
 pub fn run(p: &Paths) -> Result<()> {
     let release = download::latest(download::PCTL)?;
     if release.tag_name == concat!("v", env!("CARGO_PKG_VERSION")) {
-        println!("pctl 已是最新版本");
+        println!("pctl is up to date");
         return Ok(());
     }
     let data = release.file(&format!("pctl-{PLATFORM}"))?;
@@ -14,9 +14,9 @@ pub fn run(p: &Paths) -> Result<()> {
     ensure!(
         out.status.success()
             && String::from_utf8_lossy(&out.stdout).trim() == format!("pctl {}", release.tag_name),
-        "pctl 版本不匹配"
+        "downloaded pctl version mismatch"
     );
     file.persist(p.bin.join("pctl"))?;
-    println!("已安装 pctl {}", release.tag_name);
+    println!("Installed pctl {}", release.tag_name);
     Ok(())
 }

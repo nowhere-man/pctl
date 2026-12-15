@@ -45,7 +45,7 @@ impl Controller {
         result["now"]
             .as_str()
             .map(String::from)
-            .context("无法读取主策略组")
+            .context("cannot read the main group")
     }
     pub fn select(&self, group: &str, name: &str) -> Result<()> {
         self.0
@@ -53,7 +53,7 @@ impl Controller {
             .json(&json!({"name":name}))
             .send()?
             .error_for_status()?;
-        ensure!(self.current(group)? == name, "切换节点后回读不一致");
+        ensure!(self.current(group)? == name, "the node did not switch");
         Ok(())
     }
     pub fn delay(&self, name: &str) -> Option<u64> {

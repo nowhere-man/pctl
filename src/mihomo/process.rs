@@ -6,10 +6,10 @@ use std::process::Command;
 pub fn checked(cmd: &mut Command) -> Result<String> {
     let output = cmd
         .output()
-        .with_context(|| format!("无法运行 {:?}", cmd.get_program()))?;
+        .with_context(|| format!("cannot run {:?}", cmd.get_program()))?;
     ensure!(
         output.status.success(),
-        "{:?} 执行失败 ({})",
+        "{:?} failed ({})",
         cmd.get_program(),
         output.status
     );
@@ -21,7 +21,7 @@ pub fn logs(p: &Paths) -> Result<String> {
         Regex::new(r"(?i)(https?://|token[=:]|password[=:]|secret[=:]|authorization:|://).*")?;
     Ok(text
         .lines()
-        .map(|line| private.replace_all(line, "[已隐藏]").into_owned())
+        .map(|line| private.replace_all(line, "[redacted]").into_owned())
         .collect::<Vec<_>>()
         .join("\n"))
 }
@@ -55,7 +55,7 @@ mod platform {
     pub fn start(p: &Paths) -> Result<()> {
         let dir = std::path::PathBuf::from(
             env::var_os("XDG_RUNTIME_DIR")
-                .context("缺少 XDG_RUNTIME_DIR，请检查 systemd 用户会话")?,
+                .context("XDG_RUNTIME_DIR is not set, check the systemd user session")?,
         )
         .join("systemd/user");
         fs::create_dir_all(&dir)?;
@@ -137,7 +137,7 @@ mod platform {
                 .args(["bootstrap", &domain()?])
                 .arg(file),
         )
-        .context("请确认 macOS 已登录图形会话")?;
+        .context("log in to a macOS graphical session first")?;
         Ok(())
     }
     pub fn stop() -> Result<()> {
@@ -151,7 +151,7 @@ mod platform {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            anyhow::bail!("等待旧 Mihomo 实例退出超时");
+            anyhow::bail!("timed out waiting for the previous Mihomo instance to exit");
         }
         Ok(())
     }

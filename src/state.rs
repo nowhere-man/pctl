@@ -26,13 +26,13 @@ pub struct Subscription {
 impl State {
     pub fn active(&self) -> Result<u64> {
         self.active_id
-            .context("请先用 pctl sub add 添加订阅或 pctl sub use 选择订阅")
+            .context("add a subscription with pctl sub add or pick one with pctl sub use")
     }
     pub fn index(&self, id: u64) -> Result<usize> {
         self.subscriptions
             .iter()
             .position(|s| s.id == id)
-            .context("订阅编号不存在")
+            .context("no such subscription id")
     }
     pub fn current(&self) -> Result<&Subscription> {
         Ok(&self.subscriptions[self.index(self.active()?)?])
@@ -46,8 +46,8 @@ pub struct Paths {
 }
 impl Paths {
     pub fn new() -> Result<Self> {
-        let home = PathBuf::from(env::var_os("HOME").context("缺少 HOME")?);
-        ensure!(home.is_absolute(), "HOME 必须为绝对路径");
+        let home = PathBuf::from(env::var_os("HOME").context("HOME is not set")?);
+        ensure!(home.is_absolute(), "HOME must be an absolute path");
         let dir = home.join(".config/pctl");
         private_dir(&dir)?;
         let run = env::var_os("XDG_RUNTIME_DIR")
@@ -81,12 +81,14 @@ impl Paths {
             .write(true)
             .open(self.dir.join("lock"))?;
         lock.try_lock()
-            .context("另一条 pctl 命令正在操作，请稍后重试")?;
+            .context("another pctl command is running, try again shortly")?;
         Ok(lock)
     }
     pub fn load(&self) -> Result<State> {
         match fs::read_to_string(self.dir.join("config.toml")) {
-            Ok(text) => toml::from_str(&text).map_err(|_| anyhow::anyhow!("无法解析 config.toml")),
+            Ok(text) => {
+                toml::from_str(&text).map_err(|_| anyhow::anyhow!("cannot parse config.toml"))
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
             Err(e) => Err(e.into()),
         }
@@ -107,7 +109,7 @@ pub fn private_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 pub fn atomic(path: &Path, data: &[u8]) -> Result<()> {
-    let dir = path.parent().context("无效文件路径")?;
+    let dir = path.parent().context("invalid file path")?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(data)?;
     tmp.as_file().sync_all()?;

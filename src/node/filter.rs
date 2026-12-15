@@ -1,7 +1,10 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use regex::{Regex, RegexBuilder};
 pub fn filter(s: &str) -> Result<Regex> {
-    Ok(RegexBuilder::new(s).case_insensitive(true).build()?)
+    RegexBuilder::new(s)
+        .case_insensitive(true)
+        .build()
+        .with_context(|| format!("invalid filter regex: {s}"))
 }
 #[test]
 fn matches_names() {

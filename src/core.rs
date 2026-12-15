@@ -11,8 +11,8 @@ pub fn version(path: &Path) -> Result<String> {
     let output = Command::new(path)
         .arg("-v")
         .output()
-        .context("无法读取 Mihomo 版本，请运行 pctl core install")?;
-    ensure!(output.status.success(), "无法执行 Mihomo");
+        .context("cannot read the Mihomo version, run pctl core install")?;
+    ensure!(output.status.success(), "cannot run Mihomo");
     let text = String::from_utf8(output.stdout)?;
     parse_version(&text, PLATFORM)
 }
@@ -21,11 +21,11 @@ fn parse_version(text: &str, platform: &str) -> Result<String> {
     let mut fields = text.split_whitespace();
     let tag = fields
         .find(|v| v.starts_with('v'))
-        .context("无效的内核版本")?;
+        .context("unrecognized core version")?;
     let (os, arch) = platform.split_once('-').unwrap();
     ensure!(
         fields.next() == Some(os) && fields.next() == Some(arch),
-        "Mihomo 与当前平台 {platform} 不匹配"
+        "this Mihomo build does not match the platform {platform}"
     );
     Ok(tag.to_owned())
 }
@@ -46,21 +46,24 @@ pub fn prepare(p: &Paths, check_only: bool) -> Result<Option<tempfile::TempPath>
         None
     };
     println!(
-        "Mihomo 当前 {}，最新 {latest}",
-        current.as_deref().unwrap_or("未安装或无法识别")
+        "Mihomo installed: {}, latest: {latest}",
+        current.as_deref().unwrap_or("not installed")
     );
     if check_only || current.as_ref() == Some(latest) {
         return Ok(None);
     }
     let name = asset(PLATFORM, latest);
-    println!("下载 {name}");
+    println!("Downloading {name}");
     let compressed = release.file(&name)?;
     let mut data = vec![];
     flate2::read::GzDecoder::new(&compressed[..])
         .take(256 * 1024 * 1024)
         .read_to_end(&mut data)?;
     let exe = download::binary(&p.bin, &data)?;
-    ensure!(&version(&exe)? == latest, "内核版本不匹配");
+    ensure!(
+        &version(&exe)? == latest,
+        "downloaded core version mismatch"
+    );
     if p.config().exists() {
         config::validate(p, &exe, &p.config())?;
     }

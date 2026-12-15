@@ -25,7 +25,7 @@ where
             .collect();
         workers
             .into_iter()
-            .flat_map(|w| w.join().expect("测速线程失败"))
+            .flat_map(|w| w.join().expect("latency worker panicked"))
             .collect::<Vec<_>>()
     });
     rows.sort_by_key(|&(i, v)| (v.is_none(), v, i));

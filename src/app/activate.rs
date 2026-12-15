@@ -76,9 +76,9 @@ pub fn apply(
             if live {
                 let _ = lifecycle::stop(p);
             }
-            return Err(error.context(format!("回滚失败，请检查状态：{failure}")));
+            return Err(error.context(format!("rollback failed, check the state: {failure}")));
         }
-        return Err(error.context("未应用更改，已保留原状态"));
+        return Err(error.context("subscription not applied, the previous state is kept"));
     }
     Ok(())
 }
@@ -86,7 +86,10 @@ pub fn apply(
 pub fn remove(p: &Paths, mut s: State, id: u64) -> Result<()> {
     let idx = s.index(id)?;
     let active = s.active_id == Some(id);
-    anyhow::ensure!(!active || !process::running(), "请先切换订阅或停止 Mihomo");
+    anyhow::ensure!(
+        !active || !process::running(),
+        "switch subscriptions or stop Mihomo first"
+    );
     let mut changes = Changes::default();
     let result = (|| -> Result<()> {
         changes.write(p.cache(id), None)?;
@@ -98,7 +101,9 @@ pub fn remove(p: &Paths, mut s: State, id: u64) -> Result<()> {
         p.save(&s)
     })();
     if result.is_err() {
-        changes.restore().context("删除回滚失败")?;
+        changes
+            .restore()
+            .context("failed to roll back the removal")?;
     }
     result
 }

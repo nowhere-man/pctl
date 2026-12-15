@@ -43,10 +43,10 @@ pub fn validate(p: &Paths, exe: &Path, file: &Path) -> Result<()> {
         .arg("-f")
         .arg(file)
         .output()
-        .context("无法执行 Mihomo，请先运行 pctl core install")?;
+        .context("cannot run Mihomo, run pctl core install first")?;
     ensure!(
         out.status.success(),
-        "Mihomo 配置验证失败，请检查订阅、策略组和规则引用"
+        "Mihomo rejected the config, check the subscription, groups and rule targets"
     );
     Ok(())
 }
