@@ -54,10 +54,6 @@ pctl filter show                            # show the current filter
 pctl filter clear                           # clear the filter
 ```
 
-Clauses are joined with `&&` and must all match. Each clause is `name` or
-`type` followed by `=`, `==` or `!=`, and a case-insensitive regex. `|` is
-regex alternation, so it never acts as a boolean operator.
-
 ## Latency and node selection
 
 | Command | Usage |
