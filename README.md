@@ -12,7 +12,7 @@ curl -fsSL https://raw.githubusercontent.com/nowhere-man/pctl/master/install.sh 
 
 ```sh
 pctl sub add  # add a subscription
-pctl start    # enable the system proxy
+pctl auto     # enable the system proxy and pick the fastest node
 ```
 
 
@@ -56,7 +56,7 @@ pctl filter clear                           # clear the filter
 | --- | --- |
 | `pctl test` | List nodes by latency, keep the current one |
 | `pctl select` | Measure latency, then pick a node |
-| `pctl auto` | Measure latency and switch to the fastest node |
+| `pctl auto` | Start Mihomo, enable the system proxy and select the fastest node |
 
 
 ## Version and updates
@@ -100,7 +100,7 @@ pctl
 │   └── clear             Clear the filter
 ├── test                  List nodes by latency
 ├── select                Measure latency, then pick a node
-├── auto                  Measure latency and switch to the fastest node
+├── auto                  Start Mihomo, enable the system proxy and select the fastest node
 ├── core                  Mihomo core
 │   ├── version           Show the core version
 │   ├── check             Check for a newer core

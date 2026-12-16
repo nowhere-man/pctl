@@ -21,11 +21,11 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Start Mihomo and enable the system proxy
+    /// Start Mihomo, enable the system proxy and pick a node
     Start,
     /// Disable the system proxy and stop Mihomo
     Stop,
-    /// Restart Mihomo
+    /// Restart Mihomo and pick a node
     Restart,
     /// Show runtime status
     Status,
@@ -45,7 +45,7 @@ pub enum Command {
     Test,
     /// Measure latency, then pick a node
     Select,
-    /// Measure latency and switch to the fastest node
+    /// Start Mihomo, enable the system proxy and select the fastest node
     Auto,
     /// Manage the Mihomo core
     #[command(subcommand)]
@@ -73,7 +73,7 @@ pub enum Sub {
     List,
     /// Switch the active subscription
     Use { number: Option<u64> },
-    /// Directly refresh a subscription (default: the active one)
+    /// Refresh a subscription and pick a node if active and running
     Update { number: Option<u64> },
     /// Remove a subscription
     Remove { number: u64 },

@@ -87,17 +87,16 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
             assert settings()["ipv6"] is False
             report = run("test")
             assert "日本 01" in report and "JP 02" in report, report
-            failed = run("auto", ok=False)
+            # Keep the real-core test isolated from desktop proxy settings.
+            failed = run("select", ok=False)
             assert failed.count("timeout") == 2 and "http" in failed
             assert log.exists()
             assert "level=warning" not in run("logs")
-            # No saved node and every measurement failed. Restore the previous profile.
+            # A failed selection leaves the successful update in place.
+            PROFILE = PROFILE.replace("JP 02", "JP 03")
+            assert run("sub", "update", ok=False).count("timeout") == 2
+            assert "JP 03" in run("test")
             previous = path.read_bytes()
-            state = config / "config.toml"
-            original = state.read_bytes()
-            run("sub", "update", ok=False)
-            assert state.read_bytes() == original and path.read_bytes() == previous
-            assert "日本 01" in run("test")
             PROFILE = PROFILE.replace("type: http", "type: invalid-protocol")
             run("sub", "update", ok=False)
             assert path.read_bytes() == previous and "日本 01" in run("test")

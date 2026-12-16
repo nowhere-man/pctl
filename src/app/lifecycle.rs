@@ -1,4 +1,4 @@
-use super::restore_node;
+use super::{Selection, restore_node};
 use crate::{
     cli, desktop,
     mihomo::{Controller, config, process},
@@ -49,7 +49,7 @@ pub fn status(p: &Paths, s: &State) -> Result<()> {
     Ok(())
 }
 
-pub fn start(p: &Paths, s: &mut State) -> Result<()> {
+pub fn start(p: &Paths, s: &mut State, selection: Selection) -> Result<()> {
     let sub = s.current()?;
     let profile = super::cached(p, sub.id)?;
     let client = Controller::new(p)?;
@@ -60,7 +60,9 @@ pub fn start(p: &Paths, s: &mut State) -> Result<()> {
         super::validate(p, &config)?;
         atomic(&p.config(), &config)?;
         start_core(p)?;
-        if let Err(error) = restore_node(s, &profile, &client).and_then(|_| p.save(s)) {
+        if selection == Selection::Restore
+            && let Err(error) = restore_node(s, &profile, &client).and_then(|_| p.save(s))
+        {
             stop(p).context("start failed and the instance could not be cleaned up")?;
             return Err(error);
         }

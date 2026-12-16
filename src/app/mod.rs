@@ -13,6 +13,12 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use std::{collections::HashMap, fs, io::Write};
 
+#[derive(Clone, Copy, PartialEq)]
+enum Selection {
+    Restore,
+    Deferred,
+}
+
 pub fn run(cmd: Command) -> Result<()> {
     match cmd {
         Command::Version => {
@@ -61,7 +67,7 @@ pub fn run(cmd: Command) -> Result<()> {
                 applied_filter: String::new(),
                 selected: None,
             });
-            return refresh(&p, state, id, true);
+            return refresh(&p, state, id, true, Selection::Restore);
         }
         Command::Sub(Sub::Use { number: None }) => {
             let before = p.load()?;
@@ -82,20 +88,24 @@ pub fn run(cmd: Command) -> Result<()> {
             );
             return switch(&p, state, before.subscriptions[index].id);
         }
-        Command::Select | Command::Auto | Command::Test => return nodes(&p, cmd),
+        Command::Select | Command::Test => return nodes(&p, cmd, p.lock()?),
         _ => {}
     }
-    let _lock = p.lock()?;
+    let lock = p.lock()?;
     let mut s = p.load()?;
     match cmd {
-        Command::Start | Command::Restart => {
+        Command::Start | Command::Restart | Command::Auto => {
             cli::wait("Starting Mihomo", || {
                 if matches!(cmd, Command::Restart) {
                     lifecycle::stop(&p)?;
                 }
-                lifecycle::start(&p, &mut s)
+                lifecycle::start(&p, &mut s, Selection::Deferred)
             })?;
-            lifecycle::status(&p, &s)
+            if matches!(cmd, Command::Auto) {
+                return nodes(&p, cmd, lock);
+            }
+            nodes(&p, Command::Select, lock)?;
+            lifecycle::status(&p, &p.load()?)
         }
         Command::Status => lifecycle::status(&p, &s),
         Command::Sub(Sub::List) => {
@@ -111,7 +121,12 @@ pub fn run(cmd: Command) -> Result<()> {
             let id = number
                 .or(s.active_id)
                 .context("choose a subscription first")?;
-            refresh(&p, s, id, true)
+            let active = s.active_id == Some(id);
+            refresh(&p, s, id, true, Selection::Deferred)?;
+            if active && process::running() {
+                nodes(&p, Command::Select, lock)?;
+            }
+            Ok(())
         }
         Command::Sub(Sub::Remove { number }) => {
             cli::wait("Removing subscription", || activate::remove(&p, s, number))
@@ -127,7 +142,7 @@ pub fn run(cmd: Command) -> Result<()> {
             };
             node::Filter::parse(&s.filter)?;
             if let Some(id) = s.active_id {
-                refresh(&p, s, id, true)
+                refresh(&p, s, id, true, Selection::Restore)
             } else {
                 p.save(&s)
             }
@@ -140,7 +155,7 @@ pub fn run(cmd: Command) -> Result<()> {
             cli::wait("Downloading and applying GeoIP", || {
                 let data = geoip::fetch()?;
                 if let Some(id) = s.active_id {
-                    activate::apply(&p, s, id, cached(&p, id)?, Some(&data))
+                    activate::apply(&p, s, id, cached(&p, id)?, Some(&data), Selection::Restore)
                 } else {
                     atomic(&p.db(), &data)
                 }
@@ -167,13 +182,13 @@ pub fn run(cmd: Command) -> Result<()> {
                 }
                 let result = download::replace(&p.core(), exe, || {
                     if live {
-                        lifecycle::start(&p, &mut s)?;
+                        lifecycle::start(&p, &mut s, Selection::Restore)?;
                     }
                     Ok(())
                 });
                 if result.is_err() && live {
                     lifecycle::stop(&p)?;
-                    lifecycle::start(&p, &mut p.load()?)
+                    lifecycle::start(&p, &mut p.load()?, Selection::Restore)
                         .context("failed to restart the previous core")?;
                 }
                 result
@@ -211,9 +226,9 @@ fn switch(p: &Paths, mut s: State, id: u64) -> Result<()> {
         return Ok(());
     }
     s.active_id = Some(id);
-    refresh(p, s, id, false)
+    refresh(p, s, id, false, Selection::Restore)
 }
-fn refresh(p: &Paths, mut s: State, id: u64, force: bool) -> Result<()> {
+fn refresh(p: &Paths, mut s: State, id: u64, force: bool, selection: Selection) -> Result<()> {
     let count = cli::wait("Applying subscription", || -> Result<_> {
         let idx = s.index(id)?;
         let sub = &mut s.subscriptions[idx];
@@ -226,7 +241,7 @@ fn refresh(p: &Paths, mut s: State, id: u64, force: bool) -> Result<()> {
             cached(p, id)?
         };
         let count = profile.main_group()?.proxies.len();
-        activate::apply(p, s, id, profile, None)?;
+        activate::apply(p, s, id, profile, None, selection)?;
         Ok(count)
     })?;
     println!("Subscription {id}: {count} candidate nodes");
@@ -262,7 +277,7 @@ fn restore_node(s: &mut State, profile: &Profile, c: &Controller) -> Result<()> 
     Ok(())
 }
 
-fn nodes(p: &Paths, cmd: Command) -> Result<()> {
+fn nodes(p: &Paths, cmd: Command, lock: fs::File) -> Result<()> {
     let mut s = p.load()?;
     let id = s.active()?;
     let data = fs::read(p.cache(id))?;
@@ -272,6 +287,8 @@ fn nodes(p: &Paths, cmd: Command) -> Result<()> {
     let (old, ranked) = cli::wait("Measuring latency", || -> Result<_> {
         ensure!(process::running() && c.ready(), "run pctl start first");
         let old = c.current(&group.name)?;
+        // Snapshot the active group under the lock, then recheck it on confirmation.
+        drop(lock);
         Ok((old, node::rank(&group.proxies, |n| c.delay(n))))
     })?;
     let kinds: HashMap<_, _> = profile

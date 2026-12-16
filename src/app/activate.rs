@@ -1,4 +1,4 @@
-use super::{cached, lifecycle, restore_node, validate};
+use super::{Selection, cached, lifecycle, restore_node, validate};
 use crate::{
     mihomo::{Controller, config, process},
     state::{Changes, Paths, State, private_dir},
@@ -6,13 +6,14 @@ use crate::{
 };
 use anyhow::{Context, Result};
 
-// Use candidate state in memory. Persist it last, after the controller confirms the selection.
+// Use candidate state in memory. Commit it before any interactive selection.
 pub fn apply(
     p: &Paths,
     mut next: State,
     id: u64,
     profile: Profile,
     db: Option<&[u8]>,
+    selection: Selection,
 ) -> Result<()> {
     let active = next.active_id == Some(id);
     let live = active && process::running();
@@ -47,7 +48,9 @@ pub fn apply(
                 } else {
                     controller.reload(&p.config())?;
                 }
-                restore_node(&mut next, &profile, &controller)?;
+                if selection == Selection::Restore {
+                    restore_node(&mut next, &profile, &controller)?;
+                }
                 if db.is_some() {
                     crate::desktop::enable(p)?;
                 }

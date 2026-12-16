@@ -9,7 +9,7 @@ import sys
 import tempfile
 import threading
 import time
-from http.server import BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import UnixStreamServer
 from urllib.parse import unquote, urlsplit
 
@@ -44,6 +44,10 @@ class Controller(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         global selected
+        if self.path == "/configs":
+            self.send_response(204)
+            self.end_headers()
+            return
         assert self.path == "/proxies/Main"
         selected = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["name"]
         writes.append(selected)
@@ -128,6 +132,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
 proxy-groups: [{name: Main, type: select, proxies: [slow, dead, 日本 01]}]
 rules: ['MATCH,Main']
 """)
+    original = profile.read_text()
     state = root / ".config/pctl/config.toml"
     state.write_text('active_id=1\nnext_id=2\n[[subscriptions]]\nid=1\nurl="https://example.org"\napplied_filter=""\n')
     os.mkfifo(root / "events")
@@ -136,12 +141,6 @@ rules: ['MATCH,Main']
 
     def run(*args):
         return subprocess.check_output([pctl, *args], env=env, text=True, timeout=15)
-
-    started = run("start")
-    assert len(measurements) == 3 and writes == ["日本 01"], (measurements, writes)
-    assert started == run("status") and "\x1b" not in started
-    assert "System proxy   on" in started and "Subscription   1-example.org" in started
-    assert "Node           日本 01" in started
 
     def check_table(report, current):
         header, fast, slow, dead = report.splitlines()
@@ -153,50 +152,81 @@ rules: ['MATCH,Main']
             assert line.startswith("*") == line.endswith(current)
         assert fast.index("日本") == slow.index("slow") == dead.index("dead") == header.index("Node")
 
-    check_table(run("test"), "日本 01")
-    assert len(writes) == 1 and len(measurements) == 6
+    def choose(*args, cancel=False):
+        before = len(writes)
+        # Arrow up wraps to the last reachable node, skipping timeouts.
+        keys = [(b"timeout", b"q")] if cancel else [(b"timeout", b"\x1b[A"), (b"[2/2]", b"\r")]
+        master, slave = os.openpty()
+        try:
+            tty_env = dict(env, TERM="xterm-256color", CLICOLOR="1")
+            tty_env.pop("NO_COLOR", None)
+            with subprocess.Popen([pctl, *args], env=tty_env, stdin=slave, stderr=slave,
+                                  stdout=subprocess.PIPE, text=True) as child:
+                try:
+                    menu = b""
+                    for marker, key in keys:
+                        while marker not in menu:
+                            assert select.select([master], [], [], 5)[0], menu
+                            menu += os.read(master, 4096)
+                        assert len(writes) == before
+                        assert "running" in run("status")
+                        os.write(master, key)
+                    report, _ = child.communicate(timeout=5)
+                    assert child.returncode == 0 and b"\x1b[1mLatency" in menu
+                    assert menu.index(b"20 ms") < menu.index(b"1023 ms") < menu.index(b"timeout")
+                    return report
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+        finally:
+            os.close(master)
+            os.close(slave)
+
+    started = choose("start")
+    assert started.endswith(run("status")) and "System proxy   on" in started
+    assert "Subscription   1-example.org" in started and "Node           slow" in started
+    assert writes == ["slow"] and len(measurements) == 3
+    check_table(run("test"), "slow")
     check_table(run("auto"), "日本 01")
-    assert writes == ["日本 01"] * 2 and len(measurements) == 9
-    assert run("restart") == run("status")
-    assert writes == ["日本 01"] * 3 and len(measurements) == 9
-    # Arrow up from the first item wraps to the last reachable node, skipping timeouts.
-    master, slave = os.openpty()
-    try:
-        tty_env = dict(env, TERM="xterm-256color", CLICOLOR="1")
-        tty_env.pop("NO_COLOR", None)
-        with subprocess.Popen([pctl, "select"], env=tty_env, stdin=slave, stderr=slave,
-                              stdout=subprocess.PIPE, text=True) as child:
-            try:
-                menu = b""
-                for marker, key in [(b"timeout", b"\x1b[A"), (b"[2/2]", b"\r")]:
-                    while marker not in menu:
-                        assert select.select([master], [], [], 5)[0], menu
-                        menu += os.read(master, 4096)
-                    os.write(master, key)
-                report, _ = child.communicate(timeout=5)
-                assert child.returncode == 0 and b"\x1b[1mLatency" in menu
-                assert menu.index(b"20 ms") < menu.index(b"1023 ms") < menu.index(b"timeout")
-                check_table(report, "slow")
-                assert writes[-1] == "slow"
-            finally:
-                if child.poll() is None:
-                    child.kill()
-    finally:
-        os.close(master)
-        os.close(slave)
-    before = len(measurements)
-    assert "Node           slow" in run("restart")
-    assert len(measurements) == before
-    profile.write_text(profile.read_text().replace("[slow, dead, 日本 01]", "[dead, 日本 01]"))
-    assert "Node           日本 01" in run("restart")
-    assert len(measurements) == before + 2
-    stopped = run("stop")
+    assert writes == ["slow", "日本 01"] and len(measurements) == 9
+    assert choose("start", cancel=True) == run("status")
+    assert choose("restart", cancel=True) == run("status")
+    assert len(writes) == 2 and len(measurements) == 15
+    check_table(choose("select"), "slow")
+
+    class Subscription(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(original.encode())
+
+    with HTTPServer(("127.0.0.1", 0), Subscription) as http:
+        threading.Thread(target=http.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{http.server_port}"
+        state.write_text(state.read_text().replace("https://example.org", url))
+        subprocess.run([pctl, "sub", "add"], env=env, input=url + "/second\n", text=True, check=True)
+        run("sub", "update", "2")
+        assert len(measurements) == 18
+        choose("sub", "update")
+        assert writes == ["slow", "日本 01", "slow", "slow"] and len(measurements) == 21
+        stopped = run("stop")
+        run("sub", "update", "1")
+        assert len(measurements) == 21
+        http.shutdown()
     assert stopped == run("status") and "System proxy   off" in stopped
     assert "Mihomo         stopped" in stopped
-    profile.write_text(profile.read_text().replace("[dead, 日本 01]", "[dead]"))
+    check_table(run("auto"), "日本 01")
+    assert "System proxy   on" in run("status")
+    assert writes[4:] == ["日本 01"] and len(measurements) == 24
+    run("stop")
+    profile.write_text(original.replace("[slow, dead, 日本 01]", "[dead]"))
     previous = state.read_bytes()
     failed = subprocess.run([pctl, "start"], env=env, capture_output=True, text=True, timeout=15)
     assert failed.returncode != 0 and "no reachable node" in failed.stderr, failed
-    assert state.read_bytes() == previous and not (root / "up").exists()
+    assert state.read_bytes() == previous and (root / "up").exists()
+    failed = subprocess.run([pctl, "auto"], env=env, capture_output=True, text=True, timeout=15)
+    assert failed.returncode != 0 and "no reachable node" in failed.stderr, failed
+    assert state.read_bytes() == previous and len(writes) == 5
+    run("stop")
     (root / "events").write_text("quit\n")
     print("Isolated startup, ranking, auto, restart and stop OK")
