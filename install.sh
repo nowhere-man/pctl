@@ -48,7 +48,7 @@ pctl() {
     case "$*" in
         on)
             export http_proxy=http://127.0.0.1:7890 https_proxy=http://127.0.0.1:7890
-            export no_proxy=localhost,127.0.0.1,::1,.ts.net
+            export no_proxy=localhost,127.0.0.1,::1,.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48
             ;;
         off) unset http_proxy https_proxy no_proxy ;;
         *) command pctl "$@" ;;

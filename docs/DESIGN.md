@@ -237,7 +237,7 @@ Linux 在 `$XDG_RUNTIME_DIR/systemd/user/` 创建临时单元 `pctl-mihomo.servi
 
 安装脚本为 Bash 和 Zsh 注册 `pctl` 函数，在调用它的 Shell 内处理 `on` 和 `off`。其余命令通过 `command pctl "$@"` 转交给 Rust 程序。加载函数时不执行 `on`，开关状态不写入配置文件。
 
-- `pctl on` 导出 `http_proxy` 和 `https_proxy` 为 `http://127.0.0.1:7890`，导出 `no_proxy` 为 `localhost,127.0.0.1,::1,.ts.net`。
+- `pctl on` 导出 `http_proxy` 和 `https_proxy` 为 `http://127.0.0.1:7890`，导出 `no_proxy` 为 `localhost,127.0.0.1,::1,.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48`。
 - `pctl off` 只清除上述三个变量，不恢复此前的值。两个命令均不修改 `all_proxy`，也不启停 Mihomo。
 - 新启动的子进程继承当时的环境。独立终端和新 SSH 会话不继承本次操作，但桌面终端可能自行从 GNOME 读取代理设置。`on` 和 `off` 不修改 GNOME 系统代理或已运行进程的环境。`pctl stop` 停止共享的内核，不清除各终端的代理变量。
 
